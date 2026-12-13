@@ -84,12 +84,12 @@ void EmuWindow_Android::ReportFrameWork() {
     if (!performance_hint) {
         performance_hint = std::make_unique<PerformanceHintSession>(target);
     }
-    // Presentation time is excluded: it blocks on the display or the GPU, it is not CPU work.
+    // Time blocked on the display or the GPU is excluded, it is not CPU work.
     const auto work = system.perf_stats->GetLastSystemFrameWorkTime();
     performance_hint->ReportWork(work, target);
 
     if (++reports_sent % 300 == 0) {
-        LOG_DEBUG(Frontend, "ADPF: work {} us (frame incl. swap {} us), target {} us",
+        LOG_DEBUG(Frontend, "ADPF: work {} us (whole frame {} us), target {} us",
                   std::chrono::duration_cast<std::chrono::microseconds>(work).count(),
                   std::chrono::duration_cast<std::chrono::microseconds>(
                       system.perf_stats->GetLastSystemFrameTime())

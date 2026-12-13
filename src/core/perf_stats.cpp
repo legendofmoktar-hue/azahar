@@ -79,10 +79,13 @@ void PerfStats::StartSwap() {
 }
 
 void PerfStats::EndSwap() {
-    const auto swap_time = Clock::now() - start_swap_time;
-    accumulated_swap_time += swap_time;
-    // StartSwap, EndSwap and EndSystemFrame all run on the emulation thread, one after another.
-    last_swap_time = swap_time;
+    accumulated_swap_time += (Clock::now() - start_swap_time);
+}
+
+void PerfStats::AddBlockedTime(Clock::duration blocked) {
+    std::scoped_lock lock{object_mutex};
+
+    current_blocked_time += blocked;
 }
 
 void PerfStats::BeginSystemFrame() {
@@ -102,8 +105,9 @@ void PerfStats::EndSystemFrame() {
     }
     accumulated_frametime += frame_time;
     last_system_frame_time = frame_time;
-    last_system_frame_work_time = std::max(frame_time - last_swap_time, Clock::duration::zero());
-    last_swap_time = Clock::duration::zero();
+    last_system_frame_work_time =
+        std::max(frame_time - current_blocked_time, Clock::duration::zero());
+    current_blocked_time = Clock::duration::zero();
     system_frame_serial += 1;
     system_frames += 1;
 

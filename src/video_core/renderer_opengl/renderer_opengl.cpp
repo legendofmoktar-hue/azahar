@@ -228,6 +228,7 @@ void RendererOpenGL::RenderToMailbox(const Layout::FramebufferLayout& layout,
     Frontend::Frame* frame;
     {
         MICROPROFILE_SCOPE(OpenGL_WaitPresent);
+        const auto wait_begin = Core::PerfStats::Clock::now();
 
         frame = mailbox->GetRenderFrame();
 
@@ -251,6 +252,10 @@ void RendererOpenGL::RenderToMailbox(const Layout::FramebufferLayout& layout,
             glDeleteSync(frame->present_fence);
             frame->present_fence = nullptr;
         }
+
+        // This section blocks on the presentation and the GPU. It is not CPU work, so it is
+        // reported separately to the performance statistics.
+        system.perf_stats->AddBlockedTime(Core::PerfStats::Clock::now() - wait_begin);
     }
 
     {
