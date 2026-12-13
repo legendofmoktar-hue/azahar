@@ -76,4 +76,6 @@ protected:
 
 private:
     std::unique_ptr<PerformanceHintSession> performance_hint;
+    u64 last_reported_frame_serial{};
+    u64 reports_sent{};
 };

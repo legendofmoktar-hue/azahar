@@ -73,10 +73,29 @@ void EmuWindow_Android::ReportFrameWork() {
     const std::chrono::duration<double> frame_time{1.0 / (SCREEN_REFRESH_RATE * speed)};
     const auto target =
         std::chrono::duration_cast<std::chrono::nanoseconds>(frame_time * TARGET_RATIO);
+    // Report each finished system frame once. PollEvents also runs when emulation resumes from
+    // pause, where the last frame time would otherwise be reported again, long after it happened.
+    const u64 serial = system.perf_stats->GetSystemFrameSerial();
+    if (serial == last_reported_frame_serial) {
+        return;
+    }
+    last_reported_frame_serial = serial;
+
     if (!performance_hint) {
         performance_hint = std::make_unique<PerformanceHintSession>(target);
     }
-    performance_hint->ReportWork(system.perf_stats->GetLastSystemFrameTime(), target);
+    // Presentation time is excluded: it blocks on the display or the GPU, it is not CPU work.
+    const auto work = system.perf_stats->GetLastSystemFrameWorkTime();
+    performance_hint->ReportWork(work, target);
+
+    if (++reports_sent % 300 == 0) {
+        LOG_DEBUG(Frontend, "ADPF: work {} us (frame incl. swap {} us), target {} us",
+                  std::chrono::duration_cast<std::chrono::microseconds>(work).count(),
+                  std::chrono::duration_cast<std::chrono::microseconds>(
+                      system.perf_stats->GetLastSystemFrameTime())
+                      .count(),
+                  std::chrono::duration_cast<std::chrono::microseconds>(target).count());
+    }
 }
 
 void EmuWindow_Android::OnFramebufferSizeChanged() {

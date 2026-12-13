@@ -100,6 +100,13 @@ public:
     /// Gets the host time spent on the last system frame, without the frame limiter wait.
     Clock::duration GetLastSystemFrameTime() const;
 
+    /// Gets the host time of the last system frame minus the time spent in the buffer swap
+    /// (presentation, which can block waiting for the display or the GPU and is not CPU work).
+    Clock::duration GetLastSystemFrameWorkTime() const;
+
+    /// Number of system frames completed so far. Changes exactly once per EndSystemFrame.
+    u64 GetSystemFrameSerial() const;
+
     /// Gets the number of game frames since the emulation started.
     u64 GetGameFrameCount() const;
 
@@ -169,6 +176,11 @@ private:
     Clock::duration previous_frame_length = Clock::duration::zero();
     /// Duration of the last system frame, from BeginSystemFrame to EndSystemFrame
     Clock::duration last_system_frame_time = Clock::duration::zero();
+    /// Same as above, minus the time spent swapping buffers during that frame
+    Clock::duration last_system_frame_work_time = Clock::duration::zero();
+    /// Time spent in the most recent swap, consumed by the next EndSystemFrame
+    Clock::duration last_swap_time = Clock::duration::zero();
+    u64 system_frame_serial = 0;
     /// Visible duration for the frame prior to previous_frame_length
     Clock::duration previous_previous_frame_length = Clock::duration::zero();
 

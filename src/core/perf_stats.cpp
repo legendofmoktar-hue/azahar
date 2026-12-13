@@ -79,7 +79,10 @@ void PerfStats::StartSwap() {
 }
 
 void PerfStats::EndSwap() {
-    accumulated_swap_time += (Clock::now() - start_swap_time);
+    const auto swap_time = Clock::now() - start_swap_time;
+    accumulated_swap_time += swap_time;
+    // StartSwap, EndSwap and EndSystemFrame all run on the emulation thread, one after another.
+    last_swap_time = swap_time;
 }
 
 void PerfStats::BeginSystemFrame() {
@@ -99,6 +102,9 @@ void PerfStats::EndSystemFrame() {
     }
     accumulated_frametime += frame_time;
     last_system_frame_time = frame_time;
+    last_system_frame_work_time = std::max(frame_time - last_swap_time, Clock::duration::zero());
+    last_swap_time = Clock::duration::zero();
+    system_frame_serial += 1;
     system_frames += 1;
 
     // TODO: Track previous frame times in a less stupid way. -OS
@@ -131,6 +137,16 @@ double PerfStats::GetMeanFrametime() const {
 PerfStats::Clock::duration PerfStats::GetLastSystemFrameTime() const {
     std::scoped_lock lock{object_mutex};
     return last_system_frame_time;
+}
+
+PerfStats::Clock::duration PerfStats::GetLastSystemFrameWorkTime() const {
+    std::scoped_lock lock{object_mutex};
+    return last_system_frame_work_time;
+}
+
+u64 PerfStats::GetSystemFrameSerial() const {
+    std::scoped_lock lock{object_mutex};
+    return system_frame_serial;
 }
 
 u64 PerfStats::GetGameFrameCount() const {
