@@ -341,6 +341,7 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
 void PipelineCache::LoadDiskCache(const std::atomic_bool& stop_loading,
                                   const VideoCore::DiskResourceLoadCallback& callback) {
 
+    last_lookup_pipeline = nullptr;
     disk_caches.clear();
     curr_disk_cache =
         disk_caches.emplace_back(std::make_shared<ShaderDiskCache>(*this, GetProgramID()));
@@ -382,6 +383,7 @@ void PipelineCache::SwitchDiskCache(u64 title_id, const std::atomic_bool& stop_l
     bool prev_applet = curr_disk_cache ? is_applet(curr_disk_cache->GetProgramID()) : false;
     bool new_applet = is_applet(disk_caches[new_pos]->GetProgramID());
     curr_disk_cache = disk_caches[new_pos];
+    last_lookup_pipeline = nullptr;
 
     if (prev_applet) {
         // If we came from an applet, clean up all other applets
@@ -413,7 +415,20 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
         info.state.shader_ids[i] = shader_hashes[i];
     }
 
-    GraphicsPipeline* const pipeline = curr_disk_cache->GetPipeline(info);
+    // The lookup is a pure function of the static state, the vertex program and the cache, and
+    // it has no effect once the pipeline exists. The state compares bytewise (padding is zeroed),
+    // exactly what the hash covers, so an identical state always finds the same pipeline.
+    GraphicsPipeline* pipeline;
+    if (last_lookup_pipeline && last_lookup_cache == curr_disk_cache.get() &&
+        last_lookup_program_id == vertex_program_id && info == last_lookup_state) {
+        pipeline = last_lookup_pipeline;
+    } else {
+        pipeline = curr_disk_cache->GetPipeline(info);
+        last_lookup_state = info;
+        last_lookup_program_id = vertex_program_id;
+        last_lookup_pipeline = pipeline;
+        last_lookup_cache = curr_disk_cache.get();
+    }
     if (!pipeline->IsDone() && !pipeline->TryBuild(wait_built)) {
         return false;
     }

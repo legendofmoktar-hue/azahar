@@ -173,6 +173,13 @@ private:
     Common::ThreadWorker shader_workers;
     PipelineInfo current_info{};
     GraphicsPipeline* current_pipeline{};
+    // The pipeline returned by the last lookup in the disk cache and the state it was looked up
+    // with. A draw that repeats that state reuses the pipeline instead of hashing the whole state
+    // twice and searching the pipeline maps again. Reset whenever the disk cache is replaced.
+    Common::HashableStruct<StaticPipelineInfo> last_lookup_state{};
+    u64 last_lookup_program_id{};
+    GraphicsPipeline* last_lookup_pipeline{};
+    const ShaderDiskCache* last_lookup_cache{};
     std::array<DescriptorHeap, NumDescriptorHeaps> descriptor_heaps;
     std::array<vk::DescriptorSet, NumRasterizerSets> bound_descriptor_sets{};
     std::array<u32, NumDynamicOffsets> offsets{};
