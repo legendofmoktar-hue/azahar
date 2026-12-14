@@ -151,6 +151,13 @@ Instance::Instance(Frontend::EmuWindow& window, u32 physical_device_index)
 
     physical_device = physical_devices[physical_device_index];
     available_extensions = GetSupportedExtensions(physical_device);
+    // Diagnostics only: report whether the device advertises these extensions (not enabled here).
+    for (const char* ext : {"VK_GOOGLE_display_timing", "VK_KHR_present_wait", "VK_KHR_present_id",
+                            "VK_EXT_pipeline_creation_cache_control"}) {
+        const bool advertised = std::find(available_extensions.begin(), available_extensions.end(),
+                                          std::string_view{ext}) != available_extensions.end();
+        LOG_INFO(Render_Vulkan, "VK_EXT_DIAG: {} advertised: {}", ext, advertised);
+    }
     properties = physical_device.getProperties();
     if (properties.apiVersion < TargetVulkanApiVersion) {
         throw std::runtime_error(fmt::format(

@@ -53,6 +53,12 @@ void Swapchain::Create(u32 width_, u32 height_, vk::SurfaceKHR surface_, bool lo
         return;
     }
 
+    LOG_INFO(Render_Vulkan,
+             "VK_PRESENT_DIAG: selected={} vsync={} frame_limit={} low_refresh_rate={} "
+             "image_count={}",
+             vk::to_string(present_mode), Settings::values.use_vsync.GetValue(),
+             Settings::GetFrameLimit(), low_refresh_rate, image_count);
+
     const std::array queue_family_indices = {
         instance.GetGraphicsQueueFamilyIndex(),
         instance.GetPresentQueueFamilyIndex(),
@@ -194,6 +200,12 @@ void Swapchain::SetPresentMode() {
 
         return it != modes.end();
     };
+
+    LOG_INFO(Render_Vulkan,
+             "VK_PRESENT_DIAG: supported modes: FIFO={} MAILBOX={} IMMEDIATE={} FIFO_RELAXED={}",
+             find_mode(vk::PresentModeKHR::eFifo), find_mode(vk::PresentModeKHR::eMailbox),
+             find_mode(vk::PresentModeKHR::eImmediate),
+             find_mode(vk::PresentModeKHR::eFifoRelaxed));
 
     present_mode = vk::PresentModeKHR::eFifo;
     const bool has_immediate = find_mode(vk::PresentModeKHR::eImmediate);
