@@ -132,7 +132,7 @@ Memory: 2GB of RAM. 4GB is recommended
 
 We share public roadmaps for upcoming releases in the form of GitHub milestones.
 
-You can find these at https://github.com/azahar-emu/azahar/milestones.
+You can find these at https://github.com/azahar-emu/azahar/milestones. 
 
 # Join the conversation
 
