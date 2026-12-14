@@ -36,6 +36,8 @@ public:
         u64 max_pending;
         u64 total_exec_ns;
         u64 max_exec_ns;
+        u64 total_queue_ns;
+        u64 max_queue_ns;
         u64 waits;
         u64 total_wait_ns;
         u64 max_wait_ns;
@@ -61,7 +63,11 @@ public:
     }
 
     /// Called by a worker thread right before it runs a task.
-    void OnStart() noexcept {
+    /// `queued_for` is the time the task spent between submission and this moment.
+    void OnStart(Clock::duration queued_for) noexcept {
+        const u64 ns = ToNs(queued_for);
+        total_queue_ns.fetch_add(ns, std::memory_order_relaxed);
+        UpdateMax(max_queue_ns, ns);
         started.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -98,6 +104,8 @@ public:
         s.max_pending = max_pending.load(std::memory_order_relaxed);
         s.total_exec_ns = total_exec_ns.load(std::memory_order_relaxed);
         s.max_exec_ns = max_exec_ns.load(std::memory_order_relaxed);
+        s.total_queue_ns = total_queue_ns.load(std::memory_order_relaxed);
+        s.max_queue_ns = max_queue_ns.load(std::memory_order_relaxed);
         s.waits = waits.load(std::memory_order_relaxed);
         s.total_wait_ns = total_wait_ns.load(std::memory_order_relaxed);
         s.max_wait_ns = max_wait_ns.load(std::memory_order_relaxed);
@@ -126,6 +134,8 @@ private:
     std::atomic<u64> max_pending{};
     std::atomic<u64> total_exec_ns{};
     std::atomic<u64> max_exec_ns{};
+    std::atomic<u64> total_queue_ns{};
+    std::atomic<u64> max_queue_ns{};
     std::atomic<u64> waits{};
     std::atomic<u64> total_wait_ns{};
     std::atomic<u64> max_wait_ns{};
@@ -163,9 +173,10 @@ public:
         } else {
             stats.OnSubmit();
             Common::ThreadWorker::QueueWork(
-                [this, task = std::decay_t<F>(std::forward<F>(work))]() mutable {
-                    stats.OnStart();
+                [this, submit_time = WorkerPoolStats::Clock::now(),
+                 task = std::decay_t<F>(std::forward<F>(work))]() mutable {
                     const auto begin = WorkerPoolStats::Clock::now();
+                    stats.OnStart(begin - submit_time);
                     task();
                     const u64 done = stats.OnFinish(WorkerPoolStats::Clock::now() - begin);
                     if (done % LOG_INTERVAL == 0) {
@@ -216,13 +227,16 @@ public:
         if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
             const auto s = stats.Get();
             const u64 avg_us = s.completed ? s.total_exec_ns / s.completed / 1000 : 0;
+            const u64 queue_avg_us = s.started ? s.total_queue_ns / s.started / 1000 : 0;
             LOG_INFO(Render_Vulkan,
                      "WORKER_DIAG {}: submitted={} completed={} pending={} max_pending={} "
-                     "exec_avg={}us exec_max={}us waits={} wait_total={}us wait_max={}us "
+                     "queue_avg={}us queue_max={}us exec_avg={}us exec_max={}us waits={} "
+                     "wait_total={}us wait_max={}us "
                      "shader_waits={} shader_wait_total={}us",
-                     label, s.submitted, s.completed, s.Pending(), s.max_pending, avg_us,
-                     s.max_exec_ns / 1000, s.waits, s.total_wait_ns / 1000, s.max_wait_ns / 1000,
-                     s.shader_waits, s.total_shader_wait_ns / 1000);
+                     label, s.submitted, s.completed, s.Pending(), s.max_pending, queue_avg_us,
+                     s.max_queue_ns / 1000, avg_us, s.max_exec_ns / 1000, s.waits,
+                     s.total_wait_ns / 1000, s.max_wait_ns / 1000, s.shader_waits,
+                     s.total_shader_wait_ns / 1000);
         }
     }
 };

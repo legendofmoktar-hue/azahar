@@ -20,10 +20,10 @@ TEST_CASE("WorkerPoolStats counters", "[video_core]") {
     REQUIRE(s.Pending() == 3);
     REQUIRE(s.max_pending == 3);
 
-    stats.OnStart();
+    stats.OnStart(4ms);
     REQUIRE(stats.Get().Pending() == 2);
     REQUIRE(stats.OnFinish(2ms) == 1);
-    stats.OnStart();
+    stats.OnStart(10ms);
     REQUIRE(stats.OnFinish(6ms) == 2);
 
     s = stats.Get();
@@ -32,6 +32,8 @@ TEST_CASE("WorkerPoolStats counters", "[video_core]") {
     REQUIRE(s.max_pending == 3);
     REQUIRE(s.total_exec_ns == 8'000'000);
     REQUIRE(s.max_exec_ns == 6'000'000);
+    REQUIRE(s.total_queue_ns == 14'000'000);
+    REQUIRE(s.max_queue_ns == 10'000'000);
 
     REQUIRE(stats.OnWait(1ms) == 1);
     REQUIRE(stats.OnWait(3ms) == 2);
@@ -59,6 +61,7 @@ TEST_CASE("MeasuredThreadWorker counts every task", "[video_core]") {
             REQUIRE(s.submitted == TASKS);
             REQUIRE(s.completed == TASKS);
             REQUIRE(s.Pending() == 0);
+            REQUIRE(s.max_queue_ns >= s.total_queue_ns / TASKS);
         }
     }
 }
