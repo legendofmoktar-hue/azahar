@@ -169,8 +169,8 @@ private:
     vk::UniquePipelineCache driver_pipeline_cache;
     vk::UniquePipelineLayout pipeline_layout;
     std::size_t num_worker_threads;
-    Common::ThreadWorker pipeline_workers;
-    Common::ThreadWorker shader_workers;
+    MeasuredThreadWorker pipeline_workers;
+    MeasuredThreadWorker shader_workers;
     PipelineInfo current_info{};
     GraphicsPipeline* current_pipeline{};
     // The pipeline returned by the last lookup in the disk cache and the state it was looked up

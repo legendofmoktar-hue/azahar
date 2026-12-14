@@ -10,6 +10,7 @@
 #include "video_core/pica/regs_rasterizer.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_worker_stats.h"
 
 #define LAYOUT_HASH static_cast<u64>(sizeof(T)), static_cast<u64>(alignof(T))
 #define FIELD_HASH(x) static_cast<u64>(offsetof(T, x)), static_cast<u64>(sizeof(x))
@@ -331,7 +332,7 @@ public:
     explicit GraphicsPipeline(const Instance& instance, RenderManager& renderpass_cache,
                               const PipelineInfo& info, vk::PipelineCache pipeline_cache,
                               vk::PipelineLayout layout, std::array<Shader*, 3> stages,
-                              Common::ThreadWorker* worker);
+                              MeasuredThreadWorker* worker);
     ~GraphicsPipeline();
 
     bool TryBuild(bool wait_built);
@@ -345,7 +346,7 @@ public:
 private:
     const Instance& instance;
     RenderManager& renderpass_cache;
-    Common::ThreadWorker* worker;
+    MeasuredThreadWorker* worker;
 
     vk::UniquePipeline pipeline;
     vk::PipelineLayout pipeline_layout;
