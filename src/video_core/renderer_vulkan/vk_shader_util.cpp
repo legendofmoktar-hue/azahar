@@ -166,7 +166,13 @@ bool InitializeCompiler() {
         return false;
     }
 
-    std::atexit([]() { glslang::FinalizeProcess(); });
+    if (std::atexit([]() { glslang::FinalizeProcess(); }) != 0) {
+        // Without a registered finalizer the process would never be finalized. Undo the
+        // initialization so that a later call can retry from a clean state.
+        LOG_CRITICAL(Render_Vulkan, "Failed to register the glslang finalizer");
+        glslang::FinalizeProcess();
+        return false;
+    }
 
     glslang_initialized.store(true, std::memory_order_release);
     return true;
