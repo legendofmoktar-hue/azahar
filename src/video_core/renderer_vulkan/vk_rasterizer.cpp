@@ -1127,6 +1127,10 @@ bool RasterizerVulkan::DiskResourcesLoadCrashed(u64 title_id) {
     return pipeline_cache.LoadCacheCrashed(title_id);
 }
 
+void RasterizerVulkan::LogWorkerDiagnostics() const {
+    pipeline_cache.LogWorkerDiagnostics();
+}
+
 void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
     std::atomic_bool stop_loading = false;
 

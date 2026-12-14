@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <type_traits>
 #include <unordered_map>
 #include <boost/container/small_vector.hpp>
@@ -1215,8 +1216,19 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     }
 
     const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+#ifdef __ANDROID__
+    const auto decode_begin = std::chrono::steady_clock::now();
+#endif
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
                   runtime.NeedsConversion(surface));
+#ifdef __ANDROID__
+    if constexpr (requires { runtime.RecordTextureDecode(u64{}); }) {
+        const auto duration_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - decode_begin)
+                                     .count();
+        runtime.RecordTextureDecode(static_cast<u64>(duration_ns));
+    }
+#endif
 
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);

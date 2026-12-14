@@ -82,6 +82,8 @@ public:
 
     bool DiskResourcesLoadCrashed(u64 title_id) override;
 
+    void LogWorkerDiagnostics() const;
+
 private:
     /// Syncs pipeline state from PICA registers
     void SyncDrawState();

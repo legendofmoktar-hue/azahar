@@ -249,6 +249,8 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
     u64 optimized_hash = info.state.OptimizedHash(parent.instance, parent.vertex_program_id);
 
     auto [it, new_pipeline] = graphics_pipelines.try_emplace(optimized_hash);
+    GetVulkanFirstUseStats().Record(new_pipeline ? FirstUseMetric::PipelineCacheMiss
+                                                 : FirstUseMetric::PipelineCacheHit);
     if (new_pipeline) {
         if (!parent.instance.UseGeometryShaders() ||
             parent.instance.IsFragmentShaderBarycentricSupported()) {

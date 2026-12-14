@@ -70,6 +70,11 @@ public:
     /// Returns true when the emulator crashed the last time it loaded the caches of the title
     bool LoadCacheCrashed(u64 title_id) const;
 
+    void LogWorkerDiagnostics() const {
+        pipeline_workers.LogSummary();
+        shader_workers.LogSummary();
+    }
+
     /// Binds a pipeline using the provided information
     bool BindPipeline(PipelineInfo& info, bool wait_built = false);
 

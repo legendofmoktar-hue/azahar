@@ -172,9 +172,14 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
         return false;
     }
 
+    GetVulkanFirstUseStats().Record(FirstUseMetric::PipelineFirstUse);
+
     // Ask the driver if it can give us the pipeline quickly.
-    if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported() && Build(true)) {
-        return true;
+    if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported()) {
+        FirstUseTimer sync_build_timer{FirstUseMetric::SyncPipelineCreate};
+        if (Build(true)) {
+            return true;
+        }
     }
 
     // Fallback to (a)synchronous compilation
@@ -184,6 +189,7 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
 }
 
 bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+    FirstUseTimer build_timer{FirstUseMetric::PipelineCreate};
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
 
     const VertexInputState vertex_input = MakeVertexInputState(instance, info.state.vertex_layout);

@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
+#include "video_core/renderer_vulkan/vk_worker_stats.h"
 
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan_format_traits.hpp>
@@ -187,6 +188,7 @@ void Handle::Create(u32 width, u32 height, u32 levels, TextureType type, vk::For
                     vk::SampleCountFlagBits samples, vk::ImageUsageFlags usage,
                     vk::ImageCreateFlags flags, vk::ImageAspectFlags aspect, bool need_format_list,
                     std::string_view debug_name) {
+    FirstUseTimer image_create_timer{FirstUseMetric::TextureImageCreate};
 
     Destroy();
 
@@ -315,6 +317,11 @@ TextureRuntime::TextureRuntime(const Instance& instance, Scheduler& scheduler,
       num_swapchain_images{num_swapchain_images_} {}
 
 TextureRuntime::~TextureRuntime() = default;
+
+void TextureRuntime::RecordTextureDecode(u64 duration_ns) {
+    GetVulkanFirstUseStats().Record(FirstUseMetric::TextureDecode,
+                                    std::chrono::nanoseconds{duration_ns});
+}
 
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
     StreamBuffer& buffer = upload ? upload_buffer : download_buffer;
@@ -926,6 +933,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
+    FirstUseTimer upload_timer{FirstUseMetric::TextureUpload};
     runtime.renderpass_cache.EndRendering();
 
     const RecordParams params = {

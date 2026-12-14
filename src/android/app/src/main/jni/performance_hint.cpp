@@ -79,10 +79,21 @@ void PerformanceHintSession::ReportWork(std::chrono::nanoseconds actual,
     }
     const HintApi* api = GetApi();
     if (target != current_target) {
-        api->update_target(session, target.count());
+        const int result = api->update_target(session, target.count());
+        if (result != 0) {
+            LOG_WARNING(Frontend, "ADPF target update failed with status {}", result);
+            api->close_session(session);
+            session = nullptr;
+            return;
+        }
         current_target = target;
     }
     if (actual.count() > 0) {
-        api->report_actual(session, actual.count());
+        const int result = api->report_actual(session, actual.count());
+        if (result != 0) {
+            LOG_WARNING(Frontend, "ADPF work report failed with status {}", result);
+            api->close_session(session);
+            session = nullptr;
+        }
     }
 }

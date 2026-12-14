@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <chrono>
+
 #include "common/common_types.h"
 #include "common/math_util.h"
 #include "video_core/renderer_base.h"
@@ -16,6 +18,7 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_worker_stats.h"
 
 namespace Core {
 class System;
@@ -153,6 +156,10 @@ private:
     bool secondaryWindowEnabled;
     bool screenRendered;
     u64 previous_game_frame_tick{};
+#ifdef __ANDROID__
+    VulkanFirstUseStats::Snapshot last_first_use_snapshot{};
+    std::chrono::steady_clock::time_point last_stall_log_time{};
+#endif
 };
 
 } // namespace Vulkan

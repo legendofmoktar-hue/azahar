@@ -59,20 +59,10 @@ void EmuWindow_Android::ReportFrameWork() {
         return;
     }
 
-    // The way the emulator works causes Android to see the thread do a big
-    // CPU burst followed by a sleep (due to the frame limiter). This makes
-    // the OS see the thread sleeping for a long time, and puts it on slow
-    // cores with reduced frequency, then when the next burst happens it
-    // may do so in the slow core.
-    // To prevent this we hint the OS that we are targetting half of what
-    // the current frame time took so that it puts us in the beefy cores.
-    constexpr double TARGET_RATIO = 0.5;
-
     const double frame_limit = Settings::GetFrameLimit();
     const double speed = frame_limit > 0 ? frame_limit / 100.0 : 1.0;
     const std::chrono::duration<double> frame_time{1.0 / (SCREEN_REFRESH_RATE * speed)};
-    const auto target =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(frame_time * TARGET_RATIO);
+    const auto target = std::chrono::duration_cast<std::chrono::nanoseconds>(frame_time);
     // Report each finished system frame once. PollEvents also runs when emulation resumes from
     // pause, where the last frame time would otherwise be reported again, long after it happened.
     const u64 serial = system.perf_stats->GetSystemFrameSerial();

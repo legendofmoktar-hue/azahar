@@ -65,3 +65,26 @@ TEST_CASE("MeasuredThreadWorker counts every task", "[video_core]") {
         }
     }
 }
+
+TEST_CASE("Vulkan first-use metrics aggregate lock-free timings", "[video_core]") {
+    if constexpr (!Vulkan::WORKER_DIAGNOSTICS_ENABLED) {
+        SUCCEED("Android-only first-use metrics are disabled on this build");
+        return;
+    }
+
+    Vulkan::VulkanFirstUseStats stats;
+    stats.Record(Vulkan::FirstUseMetric::PipelineFirstUse);
+    stats.Record(Vulkan::FirstUseMetric::SyncPipelineCreate, 7ms);
+    stats.Record(Vulkan::FirstUseMetric::TextureDecode, 11ms);
+
+    const auto snapshot = stats.Get();
+    const auto pipeline_index = static_cast<std::size_t>(Vulkan::FirstUseMetric::PipelineFirstUse);
+    const auto sync_index = static_cast<std::size_t>(Vulkan::FirstUseMetric::SyncPipelineCreate);
+    const auto decode_index = static_cast<std::size_t>(Vulkan::FirstUseMetric::TextureDecode);
+    REQUIRE(snapshot.metrics[pipeline_index].count == 1);
+    REQUIRE(snapshot.metrics[sync_index].count == 1);
+    REQUIRE(snapshot.metrics[sync_index].total_ns == 7'000'000);
+    REQUIRE(snapshot.metrics[sync_index].max_ns == 7'000'000);
+    REQUIRE(snapshot.metrics[decode_index].count == 1);
+    REQUIRE(snapshot.metrics[decode_index].total_ns == 11'000'000);
+}

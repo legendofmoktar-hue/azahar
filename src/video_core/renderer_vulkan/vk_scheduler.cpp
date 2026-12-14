@@ -8,6 +8,7 @@
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_worker_stats.h"
 #ifdef HAVE_LIBRETRO
 #include "citra_libretro/libretro_vk.h"
 #endif
@@ -76,6 +77,7 @@ void Scheduler::WaitWorker() {
         return;
     }
 
+    FirstUseTimer worker_wait_timer{FirstUseMetric::SchedulerWorkerWait};
     MICROPROFILE_SCOPE(Vulkan_WaitForWorker);
     DispatchWork();
 
@@ -91,11 +93,16 @@ void Scheduler::WaitWorker() {
 }
 
 void Scheduler::Wait(u64 tick) {
+    FirstUseTimer gpu_wait_timer{FirstUseMetric::SchedulerGPUWait};
+    const auto wait_begin = std::chrono::steady_clock::now();
     if (tick >= master_semaphore->CurrentTick()) {
         // Make sure we are not waiting for the current tick without signalling
         Flush();
     }
     master_semaphore->Wait(tick);
+    if (on_wait) {
+        on_wait(std::chrono::steady_clock::now() - wait_begin);
+    }
 }
 
 void Scheduler::DispatchWork() {

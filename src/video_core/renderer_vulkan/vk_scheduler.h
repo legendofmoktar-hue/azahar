@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -80,6 +81,11 @@ public:
     /// Registers a callback to perform on queue submission.
     void RegisterOnDispatch(std::function<void()>&& func) {
         on_dispatch = std::move(func);
+    }
+
+    /// Registers a callback for blocking GPU waits, measured on the calling thread.
+    void RegisterOnWait(std::function<void(std::chrono::steady_clock::duration)>&& func) {
+        on_wait = std::move(func);
     }
 
     /// Returns the current command buffer tick.
@@ -202,6 +208,7 @@ private:
     StateFlags state{};
     std::function<void()> on_submit;
     std::function<void()> on_dispatch;
+    std::function<void(std::chrono::steady_clock::duration)> on_wait;
     std::mutex execution_mutex;
     std::mutex reserve_mutex;
     std::mutex queue_mutex;

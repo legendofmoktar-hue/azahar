@@ -15,6 +15,7 @@
 #include "video_core/renderer_vulkan/vk_memory_util.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
+#include <fmt/format.h>
 #include "video_core/host_shaders/vulkan_present_anaglyph_frag.h"
 #include "video_core/host_shaders/vulkan_present_frag.h"
 #include "video_core/host_shaders/vulkan_present_interlaced_frag.h"
@@ -126,6 +127,11 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
                                          update_queue,
                                          main_present_window.ImageCount()},
       present_heap{instance, scheduler.GetMasterSemaphore(), PRESENT_BINDINGS, 32} {
+#ifdef __ANDROID__
+    scheduler.RegisterOnWait([&system](std::chrono::steady_clock::duration duration) {
+        system.perf_stats->AddBlockedTime(duration);
+    });
+#endif
     CompileShaders();
     BuildLayouts();
     BuildPipelines();
@@ -1178,6 +1184,36 @@ void RendererVulkan::SwapBuffers() {
     system.perf_stats->EndSwap();
     rasterizer.TickFrame();
     EndFrame();
+#ifdef __ANDROID__
+    const auto frame_time = system.perf_stats->GetLastSystemFrameTime();
+    const auto first_use_snapshot = GetVulkanFirstUseStats().Get();
+    const auto now = std::chrono::steady_clock::now();
+    if (frame_time >= std::chrono::milliseconds{100} &&
+        now - last_stall_log_time >= std::chrono::seconds{5}) {
+        fmt::memory_buffer operations;
+        for (std::size_t i = 0; i < VulkanFirstUseStats::MetricCount; ++i) {
+            const auto& current = first_use_snapshot.metrics[i];
+            const auto& previous = last_first_use_snapshot.metrics[i];
+            if (current.count == previous.count && current.total_ns == previous.total_ns) {
+                continue;
+            }
+            fmt::format_to(std::back_inserter(operations), " {}[count={},total={}us,max={}us]",
+                           VulkanFirstUseStats::MetricNames[i], current.count - previous.count,
+                           (current.total_ns - previous.total_ns) / 1000, current.max_ns / 1000);
+        }
+        const auto work_time = system.perf_stats->GetLastSystemFrameWorkTime();
+        const auto blocked_time = frame_time - work_time;
+        LOG_WARNING(Render_Vulkan,
+                    "VULKAN_FRAME_STALL frame={}ms cpu_work={}ms gpu_or_display_blocked={}ms{}",
+                    std::chrono::duration_cast<std::chrono::milliseconds>(frame_time).count(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(work_time).count(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(blocked_time).count(),
+                    fmt::to_string(operations));
+        rasterizer.LogWorkerDiagnostics();
+        last_stall_log_time = now;
+    }
+    last_first_use_snapshot = first_use_snapshot;
+#endif
 }
 
 void RendererVulkan::LimitFramesAheadOfGpu() {

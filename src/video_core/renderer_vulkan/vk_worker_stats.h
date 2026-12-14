@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <string_view>
@@ -142,6 +143,112 @@ private:
     std::atomic<u64> shader_waits{};
     std::atomic<u64> total_shader_wait_ns{};
     std::atomic<u64> max_shader_wait_ns{};
+};
+
+enum class FirstUseMetric : std::size_t {
+    ShaderGLSLCompile,
+    ShaderModuleCreate,
+    PipelineCreate,
+    SyncPipelineCreate,
+    PipelineCacheHit,
+    PipelineCacheMiss,
+    PipelineFirstUse,
+    TextureDecode,
+    TextureImageCreate,
+    TextureUpload,
+    SchedulerGPUWait,
+    SchedulerWorkerWait,
+    Count,
+};
+
+/// Android-only aggregate timings used to classify unusually long system frames.
+class VulkanFirstUseStats {
+public:
+    static constexpr std::size_t MetricCount = static_cast<std::size_t>(FirstUseMetric::Count);
+
+    struct MetricSnapshot {
+        u64 count{};
+        u64 total_ns{};
+        u64 max_ns{};
+    };
+
+    struct Snapshot {
+        std::array<MetricSnapshot, MetricCount> metrics{};
+    };
+
+    void Record(FirstUseMetric metric, std::chrono::steady_clock::duration duration = {}) noexcept {
+        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+            const auto index = static_cast<std::size_t>(metric);
+            const auto count_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
+            const u64 ns = count_ns > 0 ? static_cast<u64>(count_ns) : 0;
+            counters[index].count.fetch_add(1, std::memory_order_relaxed);
+            counters[index].total_ns.fetch_add(ns, std::memory_order_relaxed);
+            UpdateMax(counters[index].max_ns, ns);
+        }
+    }
+
+    Snapshot Get() const noexcept {
+        Snapshot snapshot{};
+        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+            for (std::size_t i = 0; i < MetricCount; ++i) {
+                snapshot.metrics[i] = {
+                    .count = counters[i].count.load(std::memory_order_relaxed),
+                    .total_ns = counters[i].total_ns.load(std::memory_order_relaxed),
+                    .max_ns = counters[i].max_ns.load(std::memory_order_relaxed),
+                };
+            }
+        }
+        return snapshot;
+    }
+
+    static constexpr std::array<std::string_view, MetricCount> MetricNames{
+        "shader_glsl",        "shader_module",       "pipeline",           "pipeline_sync",
+        "pipeline_cache_hit", "pipeline_cache_miss", "pipeline_first_use", "texture_decode",
+        "texture_image",      "texture_upload",      "scheduler_gpu_wait", "scheduler_worker_wait"};
+
+private:
+    struct Counters {
+        std::atomic<u64> count{};
+        std::atomic<u64> total_ns{};
+        std::atomic<u64> max_ns{};
+    };
+
+    static void UpdateMax(std::atomic<u64>& target, u64 value) noexcept {
+        u64 current = target.load(std::memory_order_relaxed);
+        while (current < value &&
+               !target.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
+        }
+    }
+
+    std::array<Counters, MetricCount> counters{};
+};
+
+inline VulkanFirstUseStats& GetVulkanFirstUseStats() {
+    static VulkanFirstUseStats stats;
+    return stats;
+}
+
+class FirstUseTimer {
+public:
+    explicit FirstUseTimer(FirstUseMetric metric) noexcept : metric{metric} {
+        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+            start = std::chrono::steady_clock::now();
+        }
+    }
+
+    ~FirstUseTimer() {
+        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+            GetVulkanFirstUseStats().Record(metric, std::chrono::steady_clock::now() - start);
+        }
+    }
+
+    FirstUseTimer(const FirstUseTimer&) = delete;
+    FirstUseTimer& operator=(const FirstUseTimer&) = delete;
+
+private:
+    FirstUseMetric metric;
+    std::chrono::steady_clock::time_point start{};
 };
 
 namespace detail {
