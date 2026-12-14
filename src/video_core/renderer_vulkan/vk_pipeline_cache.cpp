@@ -165,6 +165,8 @@ void PipelineCache::BuildLayout() {
 PipelineCache::~PipelineCache() {
     pipeline_workers.WaitForRequests();
     shader_workers.WaitForRequests();
+    pipeline_workers.LogSummary();
+    shader_workers.LogSummary();
     SaveDriverPipelineDiskCache();
 }
 
@@ -466,9 +468,7 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
                       write_mask =
                           info.GetFinalColorWriteMask(instance)](vk::CommandBuffer cmdbuf) {
         if (pipeline_dirty) {
-            if (!pipeline->IsDone()) {
-                pipeline->WaitDone();
-            }
+            pipeline_workers.WaitPipelineDone(*pipeline);
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
         }
 
