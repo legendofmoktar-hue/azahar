@@ -25,7 +25,7 @@ public:
     explicit PerfStats(u64 title_id);
     ~PerfStats();
 
-    using Clock = std::chrono::high_resolution_clock;
+    using Clock = std::chrono::steady_clock;
 
     enum class PerfArticEventBits {
         NONE = 0,
@@ -207,7 +207,7 @@ private:
 
 class FrameLimiter {
 public:
-    using Clock = std::chrono::high_resolution_clock;
+    using Clock = std::chrono::steady_clock;
 
     void DoFrameLimiting(std::chrono::microseconds current_system_time_us);
 
