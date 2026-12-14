@@ -31,6 +31,23 @@ MICROPROFILE_DEFINE(Vulkan_Bind, "Vulkan", "Pipeline Bind", MP_RGB(192, 32, 32))
 
 namespace Vulkan {
 
+namespace {
+#ifdef __ANDROID__
+// This fork targets the Xiaomi Redmi 12 4G (8 CPU cores). The pipeline and shader pools are
+// independent, so the generic hardware_concurrency() / 2 value gives 4 + 4 = 8 background threads,
+// which compete with the emulation and render threads. Use 2 threads per pool instead.
+constexpr std::size_t ANDROID_WORKERS_PER_POOL = 2;
+#endif
+
+std::size_t GetWorkersPerPool() {
+#ifdef __ANDROID__
+    return ANDROID_WORKERS_PER_POOL;
+#else
+    return std::max(std::thread::hardware_concurrency(), 2U) / 2;
+#endif
+}
+} // Anonymous namespace
+
 u32 AttribBytes(Pica::PipelineRegs::VertexAttributeFormat format, u32 size) {
     switch (format) {
     case Pica::PipelineRegs::VertexAttributeFormat::FLOAT:
@@ -85,8 +102,7 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 2> UTILITY_BINDINGS = {{
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      update_queue{update_queue_},
-      num_worker_threads{std::max(std::thread::hardware_concurrency(), 2U) / 2},
+      update_queue{update_queue_}, num_worker_threads{GetWorkersPerPool()},
       pipeline_workers{num_worker_threads, "Pipeline workers"},
       shader_workers{num_worker_threads, "Shader workers"},
       descriptor_heaps{
