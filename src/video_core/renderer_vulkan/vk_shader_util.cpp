@@ -2,7 +2,10 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <atomic>
+#include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <SPIRV/GlslangToSpv.h>
 #include <glslang/Include/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
@@ -142,9 +145,19 @@ EShLanguage ToEshShaderStage(vk::ShaderStageFlagBits stage) {
 }
 
 bool InitializeCompiler() {
-    static bool glslang_initialized = false;
+    // CompileGLSL() is called concurrently from the shader worker threads. Once initialization
+    // succeeded the fast path is a single atomic load. The slow path is serialized so that
+    // InitializeProcess() succeeds once and FinalizeProcess() is registered once. A failed
+    // initialization leaves the flag unset, so a later call retries it.
+    static std::atomic<bool> glslang_initialized{false};
+    static std::mutex glslang_init_mutex;
 
-    if (glslang_initialized) {
+    if (glslang_initialized.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    std::scoped_lock lock{glslang_init_mutex};
+    if (glslang_initialized.load(std::memory_order_relaxed)) {
         return true;
     }
 
@@ -155,7 +168,7 @@ bool InitializeCompiler() {
 
     std::atexit([]() { glslang::FinalizeProcess(); });
 
-    glslang_initialized = true;
+    glslang_initialized.store(true, std::memory_order_release);
     return true;
 }
 } // Anonymous namespace
