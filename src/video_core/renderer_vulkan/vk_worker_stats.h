@@ -178,12 +178,12 @@ public:
     /// Waits for a pipeline built by this pool, recording the time only if it had to block.
     template <class Handle>
     void WaitPipelineDone(Handle& handle) {
+        if (handle.IsDone()) {
+            return;
+        }
         if constexpr (!WORKER_DIAGNOSTICS_ENABLED) {
             handle.WaitDone();
         } else {
-            if (handle.IsDone()) {
-                return;
-            }
             const auto begin = WorkerPoolStats::Clock::now();
             handle.WaitDone();
             if (stats.OnWait(WorkerPoolStats::Clock::now() - begin) % WAIT_LOG_INTERVAL == 0) {
