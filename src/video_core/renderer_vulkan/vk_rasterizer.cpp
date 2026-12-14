@@ -146,6 +146,9 @@ RasterizerVulkan::~RasterizerVulkan() = default;
 void RasterizerVulkan::TickFrame() {
     scheduler.WaitWorker();
     res_cache.TickFrame();
+#ifdef __ANDROID__
+    pipeline_cache.TickFrame();
+#endif
 }
 
 void RasterizerVulkan::LoadDefaultDiskResources(

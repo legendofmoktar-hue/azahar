@@ -67,24 +67,29 @@ TEST_CASE("MeasuredThreadWorker counts every task", "[video_core]") {
 }
 
 TEST_CASE("Vulkan first-use metrics aggregate lock-free timings", "[video_core]") {
-    if constexpr (!Vulkan::WORKER_DIAGNOSTICS_ENABLED) {
-        SUCCEED("Android-only first-use metrics are disabled on this build");
-        return;
-    }
-
+    using Vulkan::FirstUseMetric;
     Vulkan::VulkanFirstUseStats stats;
-    stats.Record(Vulkan::FirstUseMetric::PipelineFirstUse);
-    stats.Record(Vulkan::FirstUseMetric::SyncPipelineCreate, 7ms);
-    stats.Record(Vulkan::FirstUseMetric::TextureDecode, 11ms);
+    stats.Record(FirstUseMetric::PipelineNew);
+    stats.Record(FirstUseMetric::DriverProbeMiss, 7ms);
+    stats.Record(FirstUseMetric::TextureDecode, 11ms);
+    stats.Record(FirstUseMetric::TextureDecode, 3ms);
 
-    const auto snapshot = stats.Get();
-    const auto pipeline_index = static_cast<std::size_t>(Vulkan::FirstUseMetric::PipelineFirstUse);
-    const auto sync_index = static_cast<std::size_t>(Vulkan::FirstUseMetric::SyncPipelineCreate);
-    const auto decode_index = static_cast<std::size_t>(Vulkan::FirstUseMetric::TextureDecode);
-    REQUIRE(snapshot.metrics[pipeline_index].count == 1);
-    REQUIRE(snapshot.metrics[sync_index].count == 1);
-    REQUIRE(snapshot.metrics[sync_index].total_ns == 7'000'000);
-    REQUIRE(snapshot.metrics[sync_index].max_ns == 7'000'000);
-    REQUIRE(snapshot.metrics[decode_index].count == 1);
-    REQUIRE(snapshot.metrics[decode_index].total_ns == 11'000'000);
+    auto snapshot = stats.Get();
+    const auto idx = [](FirstUseMetric m) { return static_cast<std::size_t>(m); };
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::PipelineNew)].count == 1);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::DriverProbeMiss)].total_ns == 7'000'000);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].count == 2);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].total_ns == 14'000'000);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].max_ns == 11'000'000);
+
+    // Resetting the maxima starts a new interval: an old maximum must not be reported again,
+    // while counts and totals stay cumulative.
+    snapshot = stats.Get(true);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].max_ns == 11'000'000);
+    stats.Record(FirstUseMetric::TextureDecode, 2ms);
+    snapshot = stats.Get(true);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].count == 3);
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].max_ns == 2'000'000);
+    snapshot = stats.Get();
+    REQUIRE(snapshot.metrics[idx(FirstUseMetric::TextureDecode)].max_ns == 0);
 }

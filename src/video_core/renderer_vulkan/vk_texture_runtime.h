@@ -150,7 +150,9 @@ public:
     /// Maps an internal staging buffer of the provided size for pixel uploads/downloads
     VideoCore::StagingData FindStaging(u32 size, bool upload);
 
+    /// Android-only diagnostics hooks, see FirstUseMetric.
     void RecordTextureDecode(u64 duration_ns);
+    void RecordTextureStaging(u64 duration_ns);
 
     /// Attempts to reinterpret a rectangle of source to another rectangle of dest
     bool Reinterpret(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);

@@ -1208,7 +1208,18 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     ASSERT(load_info.addr >= surface.addr && load_info.end <= surface.end);
 
     const u32 upload_size = load_info.width * load_info.height * surface.GetInternalBytesPerPixel();
+#ifdef __ANDROID__
+    const auto staging_begin = std::chrono::steady_clock::now();
+#endif
     const auto staging = runtime.FindStaging(upload_size, true);
+#ifdef __ANDROID__
+    if constexpr (requires { runtime.RecordTextureStaging(u64{}); }) {
+        runtime.RecordTextureStaging(
+            static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now() - staging_begin)
+                                 .count()));
+    }
+#endif
 
     MemoryRef source_ptr = memory.GetPhysicalRef(load_info.addr);
     if (!source_ptr) [[unlikely]] {

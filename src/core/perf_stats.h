@@ -103,7 +103,17 @@ public:
     /// Records time the emulation thread spent blocked waiting for the display or the GPU
     /// (for example for a free presentation frame). It is not CPU work, and is subtracted from
     /// the work time of the current system frame. Call from the emulation thread only.
+    /// Time reported while no system frame is in progress (after EndSystemFrame and before the
+    /// next BeginSystemFrame, e.g. the frames-ahead-of-GPU wait) belongs to no frame: it is not
+    /// subtracted from the next frame, and is available through TakeBlockedTimeOutsideFrame().
     void AddBlockedTime(Clock::duration blocked);
+
+    /// Returns and clears the blocked time recorded outside of any system frame.
+    Clock::duration TakeBlockedTimeOutsideFrame();
+
+    /// Gets the host time between the ends of the last two system frames, including the frame
+    /// limiter wait and everything between frames. Zero until two frames have completed.
+    Clock::duration GetLastSystemFrameInterval() const;
 
     /// Gets the host time of the last system frame minus the time spent blocked on the display
     /// or the GPU, i.e. an estimate of the CPU work of that frame.
@@ -185,6 +195,13 @@ private:
     Clock::duration last_system_frame_work_time = Clock::duration::zero();
     /// Blocked time accumulated during the current system frame
     Clock::duration current_blocked_time = Clock::duration::zero();
+    /// True between BeginSystemFrame and EndSystemFrame
+    bool in_system_frame = false;
+    /// Blocked time recorded while no system frame was in progress
+    Clock::duration blocked_outside_frame = Clock::duration::zero();
+    /// End-to-end interval of the last system frame, zero until a previous frame end is known
+    Clock::duration last_system_frame_interval = Clock::duration::zero();
+    bool has_previous_frame_end = false;
     u64 system_frame_serial = 0;
     /// Visible duration for the frame prior to previous_frame_length
     Clock::duration previous_previous_frame_length = Clock::duration::zero();

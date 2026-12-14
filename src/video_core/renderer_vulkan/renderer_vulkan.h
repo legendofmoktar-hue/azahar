@@ -157,8 +157,20 @@ private:
     bool screenRendered;
     u64 previous_game_frame_tick{};
 #ifdef __ANDROID__
-    VulkanFirstUseStats::Snapshot last_first_use_snapshot{};
-    std::chrono::steady_clock::time_point last_stall_log_time{};
+    /// Stalls (system frame intervals >= 100 ms) accumulated since the last summary.
+    struct StallReport {
+        u32 events{};
+        std::chrono::steady_clock::duration interval_total{};
+        std::chrono::steady_clock::duration interval_max{};
+        std::chrono::steady_clock::duration cpu_work{};
+        std::chrono::steady_clock::duration blocked_in_frame{};
+        std::chrono::steady_clock::duration blocked_outside_frame{};
+        VulkanFirstUseStats::Snapshot last_snapshot{};
+        std::chrono::steady_clock::time_point last_report_time{};
+    };
+    StallReport stall_report;
+
+    void ReportStallDiagnostics();
 #endif
 };
 

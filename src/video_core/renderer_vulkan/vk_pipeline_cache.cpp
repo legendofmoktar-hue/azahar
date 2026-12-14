@@ -193,6 +193,7 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
     if (!driver_pipeline_cache) {
         vk::PipelineCacheCreateInfo cache_info{};
         try {
+            std::scoped_lock lock{driver_cache_mutex};
             driver_pipeline_cache = instance.GetDevice().createPipelineCacheUnique(cache_info);
         } catch (const vk::SystemError& err) {
             LOG_ERROR(Render_Vulkan, "Failed to create pipeline cache: {}", err.what());
@@ -259,6 +260,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
     auto load_cache = [this, &cache_info, &callback](bool allow_fallback) {
         const vk::Device device = instance.GetDevice();
         try {
+            std::scoped_lock lock{driver_cache_mutex};
             driver_pipeline_cache = device.createPipelineCacheUnique(cache_info);
         } catch (const vk::SystemError& err) {
             LOG_ERROR(Render_Vulkan, "Failed to create pipeline cache: {}", err.what());
@@ -267,6 +269,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
                 cache_info.initialDataSize = 0;
                 cache_info.pInitialData = nullptr;
                 try {
+                    std::scoped_lock lock{driver_cache_mutex};
                     driver_pipeline_cache = device.createPipelineCacheUnique(cache_info);
                 } catch (const vk::SystemError& err) {
                     LOG_ERROR(Render_Vulkan, "Failed to create fallback pipeline cache: {}",
@@ -329,6 +332,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
 
 void PipelineCache::SaveDriverPipelineDiskCache() {
     // Save Vulkan pipeline cache
+    std::scoped_lock lock{driver_cache_mutex};
     if (!Settings::values.use_disk_shader_cache || !driver_pipeline_cache) {
         return;
     }
@@ -342,19 +346,72 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
     const auto cache_file_path =
         fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
 
+    const vk::Device device = instance.GetDevice();
+    const auto cache_data = device.getPipelineCacheData(*driver_pipeline_cache);
+
+#ifdef __ANDROID__
+    // The app can be killed at any time. Write a temporary file and rename it over the cache so
+    // that a kill during the write cannot leave a truncated cache behind.
+    {
+        const auto temp_path = cache_file_path + ".tmp";
+        bool written = false;
+        {
+            FileUtil::IOFile temp_file{temp_path, "wb"};
+            written =
+                temp_file.IsOpen() &&
+                temp_file.WriteBytes(cache_data.data(), cache_data.size()) == cache_data.size();
+        }
+        if (written && FileUtil::Rename(temp_path, cache_file_path)) {
+            return;
+        }
+        FileUtil::Delete(temp_path);
+        // Fall through to the direct write below.
+    }
+#endif
+
     FileUtil::IOFile cache_file{cache_file_path, "wb"};
     if (!cache_file.IsOpen()) {
         LOG_ERROR(Render_Vulkan, "Unable to open pipeline cache for writing");
         return;
     }
 
-    const vk::Device device = instance.GetDevice();
-    const auto cache_data = device.getPipelineCacheData(*driver_pipeline_cache);
     if (cache_file.WriteBytes(cache_data.data(), cache_data.size()) != cache_data.size()) {
         LOG_ERROR(Render_Vulkan, "Error during pipeline cache write");
         return;
     }
 }
+
+#ifdef __ANDROID__
+void PipelineCache::TickFrame() {
+    constexpr u32 CHECK_INTERVAL_FRAMES = 600; // about 10 s of system frames
+    constexpr auto MIN_SAVE_INTERVAL = std::chrono::seconds{60};
+
+    if (++frames_since_save_check < CHECK_INTERVAL_FRAMES) {
+        return;
+    }
+    frames_since_save_check = 0;
+
+    // Save only when pipelines were created since the last save, and none during the last check
+    // interval: builds are asynchronous, so a quiet period means they most likely finished.
+    const u32 created = pipelines_created.load(std::memory_order_relaxed);
+    const bool quiet = created == pipelines_seen_at_last_check;
+    pipelines_seen_at_last_check = created;
+    const auto now = std::chrono::steady_clock::now();
+    if (created == pipelines_saved || !quiet || now - last_driver_cache_save < MIN_SAVE_INTERVAL) {
+        return;
+    }
+    if (driver_cache_save_queued.exchange(true)) {
+        return;
+    }
+    pipelines_saved = created;
+    last_driver_cache_save = now;
+    // Runs on a pipeline worker, never on the emulation thread. The destructor waits for it.
+    pipeline_workers.QueueWork([this] {
+        SaveDriverPipelineDiskCache();
+        driver_cache_save_queued.store(false);
+    });
+}
+#endif
 
 void PipelineCache::LoadDiskCache(const std::atomic_bool& stop_loading,
                                   const VideoCore::DiskResourceLoadCallback& callback) {

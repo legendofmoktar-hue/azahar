@@ -9,6 +9,7 @@
 #include <numeric>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include "common/file_util.h"
@@ -85,13 +86,30 @@ void PerfStats::EndSwap() {
 void PerfStats::AddBlockedTime(Clock::duration blocked) {
     std::scoped_lock lock{object_mutex};
 
-    current_blocked_time += blocked;
+    if (in_system_frame) {
+        current_blocked_time += blocked;
+    } else {
+        blocked_outside_frame += blocked;
+    }
+}
+
+PerfStats::Clock::duration PerfStats::TakeBlockedTimeOutsideFrame() {
+    std::scoped_lock lock{object_mutex};
+
+    return std::exchange(blocked_outside_frame, Clock::duration::zero());
+}
+
+PerfStats::Clock::duration PerfStats::GetLastSystemFrameInterval() const {
+    std::scoped_lock lock{object_mutex};
+    return last_system_frame_interval;
 }
 
 void PerfStats::BeginSystemFrame() {
     std::scoped_lock lock{object_mutex};
 
     frame_begin = Clock::now();
+    current_blocked_time = Clock::duration::zero();
+    in_system_frame = true;
 }
 
 void PerfStats::EndSystemFrame() {
@@ -108,6 +126,7 @@ void PerfStats::EndSystemFrame() {
     last_system_frame_work_time =
         std::max(frame_time - current_blocked_time, Clock::duration::zero());
     current_blocked_time = Clock::duration::zero();
+    in_system_frame = false;
     system_frame_serial += 1;
     system_frames += 1;
 
@@ -115,6 +134,9 @@ void PerfStats::EndSystemFrame() {
     previous_previous_frame_length = previous_frame_length;
 
     previous_frame_length = frame_end - previous_frame_end;
+    last_system_frame_interval =
+        has_previous_frame_end ? previous_frame_length : Clock::duration::zero();
+    has_previous_frame_end = true;
     previous_frame_end = frame_end;
 }
 

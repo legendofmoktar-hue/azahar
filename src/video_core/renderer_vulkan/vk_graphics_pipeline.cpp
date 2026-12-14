@@ -172,12 +172,16 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
         return false;
     }
 
-    GetVulkanFirstUseStats().Record(FirstUseMetric::PipelineFirstUse);
-
-    // Ask the driver if it can give us the pipeline quickly.
+    // Ask the driver if it can give us the pipeline quickly (a driver pipeline cache hit).
     if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported()) {
-        FirstUseTimer sync_build_timer{FirstUseMetric::SyncPipelineCreate};
-        if (Build(true)) {
+        const auto probe_begin = std::chrono::steady_clock::now();
+        const bool driver_hit = Build(true);
+        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+            GetVulkanFirstUseStats().Record(driver_hit ? FirstUseMetric::DriverProbeHit
+                                                       : FirstUseMetric::DriverProbeMiss,
+                                            std::chrono::steady_clock::now() - probe_begin);
+        }
+        if (driver_hit) {
             return true;
         }
     }
@@ -189,7 +193,6 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
 }
 
 bool GraphicsPipeline::Build(bool fail_on_compile_required) {
-    FirstUseTimer build_timer{FirstUseMetric::PipelineCreate};
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
 
     const VertexInputState vertex_input = MakeVertexInputState(instance, info.state.vertex_layout);
@@ -359,6 +362,11 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
     }
 
+    // Only the blocking (non-probe) driver call is a real pipeline compilation.
+    std::optional<FirstUseTimer> compile_timer;
+    if (!fail_on_compile_required) {
+        compile_timer.emplace(FirstUseMetric::BgPipelineCompile);
+    }
     auto result = instance.GetDevice().createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);

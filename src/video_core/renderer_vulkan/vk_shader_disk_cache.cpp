@@ -249,9 +249,12 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
     u64 optimized_hash = info.state.OptimizedHash(parent.instance, parent.vertex_program_id);
 
     auto [it, new_pipeline] = graphics_pipelines.try_emplace(optimized_hash);
-    GetVulkanFirstUseStats().Record(new_pipeline ? FirstUseMetric::PipelineCacheMiss
-                                                 : FirstUseMetric::PipelineCacheHit);
     if (new_pipeline) {
+        // In-memory lookup miss. Hits are not counted, they happen on every draw.
+        GetVulkanFirstUseStats().Record(FirstUseMetric::PipelineNew);
+#ifdef __ANDROID__
+        parent.pipelines_created.fetch_add(1, std::memory_order_relaxed);
+#endif
         if (!parent.instance.UseGeometryShaders() ||
             parent.instance.IsFragmentShaderBarycentricSupported()) {
             // If we don't need geometry shaders disable

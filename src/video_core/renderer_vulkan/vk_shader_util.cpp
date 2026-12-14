@@ -182,7 +182,7 @@ bool InitializeCompiler() {
 
 std::vector<u32> CompileGLSL(std::string_view code, vk::ShaderStageFlagBits stage,
                              std::string_view premable) {
-    FirstUseTimer compile_timer{FirstUseMetric::ShaderGLSLCompile};
+    FirstUseTimer compile_timer{FirstUseMetric::BgShaderGlsl};
     if (!InitializeCompiler()) {
         return {};
     }
@@ -242,7 +242,7 @@ std::vector<u32> CompileGLSL(std::string_view code, vk::ShaderStageFlagBits stag
 }
 
 vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device) {
-    FirstUseTimer module_timer{FirstUseMetric::ShaderModuleCreate};
+    FirstUseTimer module_timer{FirstUseMetric::BgShaderModule};
     const vk::ShaderModuleCreateInfo shader_info = {
         .codeSize = code.size() * sizeof(u32),
         .pCode = code.data(),

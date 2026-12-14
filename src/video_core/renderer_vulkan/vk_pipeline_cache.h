@@ -4,7 +4,10 @@
 
 #pragma once
 
+#include <atomic>
 #include <bitset>
+#include <chrono>
+#include <mutex>
 #include <unordered_set>
 
 #include "video_core/rasterizer_interface.h"
@@ -74,6 +77,13 @@ public:
         pipeline_workers.LogSummary();
         shader_workers.LogSummary();
     }
+
+#ifdef __ANDROID__
+    /// Called once per system frame. Periodically persists the driver pipeline cache from a
+    /// pipeline worker so that an Android process kill does not lose the pipelines compiled in
+    /// this session. Cheap: it only does work every few hundred frames.
+    void TickFrame();
+#endif
 
     /// Binds a pipeline using the provided information
     bool BindPipeline(PipelineInfo& info, bool wait_built = false);
@@ -172,6 +182,17 @@ private:
     Pica::Shader::Profile profile{};
     bool accurate_color_truncation{};
     vk::UniquePipelineCache driver_pipeline_cache;
+    /// Serializes saving the driver pipeline cache with replacing it.
+    std::mutex driver_cache_mutex;
+#ifdef __ANDROID__
+    // Periodic driver cache persistence (see TickFrame).
+    std::atomic<u32> pipelines_created{};
+    u32 pipelines_saved{};
+    u32 pipelines_seen_at_last_check{};
+    u32 frames_since_save_check{};
+    std::chrono::steady_clock::time_point last_driver_cache_save{std::chrono::steady_clock::now()};
+    std::atomic<bool> driver_cache_save_queued{};
+#endif
     vk::UniquePipelineLayout pipeline_layout;
     std::size_t num_worker_threads;
     MeasuredThreadWorker pipeline_workers;

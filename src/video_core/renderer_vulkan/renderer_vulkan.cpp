@@ -2,6 +2,8 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <thread>
+
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/memory_detect.h"
@@ -128,8 +130,14 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
                                          main_present_window.ImageCount()},
       present_heap{instance, scheduler.GetMasterSemaphore(), PRESENT_BINDINGS, 32} {
 #ifdef __ANDROID__
-    scheduler.RegisterOnWait([&system](std::chrono::steady_clock::duration duration) {
-        system.perf_stats->AddBlockedTime(duration);
+    stall_report.last_report_time = std::chrono::steady_clock::now();
+    // Only waits of the emulation thread (the thread creating the renderer) are blocked time of
+    // its frames; waits made by other threads must not be subtracted from its work time.
+    scheduler.RegisterOnWait([&system, emulation_thread = std::this_thread::get_id()](
+                                 std::chrono::steady_clock::duration duration) {
+        if (std::this_thread::get_id() == emulation_thread) {
+            system.perf_stats->AddBlockedTime(duration);
+        }
     });
 #endif
     CompileShaders();
@@ -251,10 +259,11 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
 
         if (layout.width != frame->width || layout.height != frame->height) {
             // Only the waits are blocked time, recreating the frame is CPU work.
+            // The GPU wait inside Finish() is reported by the scheduler itself.
             wait_begin = Core::PerfStats::Clock::now();
             window.WaitPresent();
-            scheduler.Finish();
             system.perf_stats->AddBlockedTime(Core::PerfStats::Clock::now() - wait_begin);
+            scheduler.Finish();
             window.RecreateFrame(frame, layout.width, layout.height);
         }
 
@@ -1185,36 +1194,72 @@ void RendererVulkan::SwapBuffers() {
     rasterizer.TickFrame();
     EndFrame();
 #ifdef __ANDROID__
-    const auto frame_time = system.perf_stats->GetLastSystemFrameTime();
-    const auto first_use_snapshot = GetVulkanFirstUseStats().Get();
-    const auto now = std::chrono::steady_clock::now();
-    if (frame_time >= std::chrono::milliseconds{100} &&
-        now - last_stall_log_time >= std::chrono::seconds{5}) {
-        fmt::memory_buffer operations;
-        for (std::size_t i = 0; i < VulkanFirstUseStats::MetricCount; ++i) {
-            const auto& current = first_use_snapshot.metrics[i];
-            const auto& previous = last_first_use_snapshot.metrics[i];
-            if (current.count == previous.count && current.total_ns == previous.total_ns) {
-                continue;
-            }
-            fmt::format_to(std::back_inserter(operations), " {}[count={},total={}us,max={}us]",
-                           VulkanFirstUseStats::MetricNames[i], current.count - previous.count,
-                           (current.total_ns - previous.total_ns) / 1000, current.max_ns / 1000);
-        }
-        const auto work_time = system.perf_stats->GetLastSystemFrameWorkTime();
-        const auto blocked_time = frame_time - work_time;
-        LOG_WARNING(Render_Vulkan,
-                    "VULKAN_FRAME_STALL frame={}ms cpu_work={}ms gpu_or_display_blocked={}ms{}",
-                    std::chrono::duration_cast<std::chrono::milliseconds>(frame_time).count(),
-                    std::chrono::duration_cast<std::chrono::milliseconds>(work_time).count(),
-                    std::chrono::duration_cast<std::chrono::milliseconds>(blocked_time).count(),
-                    fmt::to_string(operations));
-        rasterizer.LogWorkerDiagnostics();
-        last_stall_log_time = now;
-    }
-    last_first_use_snapshot = first_use_snapshot;
+    ReportStallDiagnostics();
 #endif
 }
+
+#ifdef __ANDROID__
+void RendererVulkan::ReportStallDiagnostics() {
+    using Clock = std::chrono::steady_clock;
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    constexpr auto STALL_THRESHOLD = milliseconds{100};
+    constexpr auto REPORT_INTERVAL = std::chrono::seconds{5};
+
+    // Drained every frame so that stale values never leak into a later stall.
+    const auto outside_blocked = system.perf_stats->TakeBlockedTimeOutsideFrame();
+
+    // The end-to-end interval also contains the waits between frames (frames-ahead-of-GPU
+    // wait, frame limiter), where the long stalls can happen.
+    const auto interval = system.perf_stats->GetLastSystemFrameInterval();
+    if (interval >= STALL_THRESHOLD) {
+        const auto frame_time = system.perf_stats->GetLastSystemFrameTime();
+        const auto work_time = system.perf_stats->GetLastSystemFrameWorkTime();
+        stall_report.events += 1;
+        stall_report.interval_total += interval;
+        stall_report.interval_max = std::max(stall_report.interval_max, interval);
+        stall_report.cpu_work += work_time;
+        stall_report.blocked_in_frame += frame_time - work_time;
+        stall_report.blocked_outside_frame += outside_blocked;
+    }
+
+    // A stall is never dropped: it stays accumulated until the next permitted summary.
+    const auto now = Clock::now();
+    if (stall_report.events == 0 || now - stall_report.last_report_time < REPORT_INTERVAL) {
+        return;
+    }
+
+    auto& stats = GetVulkanFirstUseStats();
+    const auto snapshot = stats.Get(/*reset_max=*/true);
+    fmt::memory_buffer emu_ops;
+    fmt::memory_buffer bg_ops;
+    for (std::size_t i = 0; i < VulkanFirstUseStats::MetricCount; ++i) {
+        const auto& current = snapshot.metrics[i];
+        const auto& previous = stall_report.last_snapshot.metrics[i];
+        if (current.count == previous.count) {
+            continue;
+        }
+        auto& out = i < VulkanFirstUseStats::FirstBackgroundMetric ? emu_ops : bg_ops;
+        fmt::format_to(std::back_inserter(out), " {}[n={},total={}us,max={}us]",
+                       VulkanFirstUseStats::MetricNames[i], current.count - previous.count,
+                       (current.total_ns - previous.total_ns) / 1000, current.max_ns / 1000);
+    }
+    const auto ms = [](auto d) { return duration_cast<milliseconds>(d).count(); };
+    LOG_WARNING(Render_Vulkan,
+                "VULKAN_STALL_SUMMARY window={}ms stalls={} interval_total={}ms interval_max={}ms "
+                "cpu_work={}ms blocked_in_frame={}ms blocked_between_frames={}ms | emu:{} | bg:{}",
+                ms(now - stall_report.last_report_time), stall_report.events,
+                ms(stall_report.interval_total), ms(stall_report.interval_max),
+                ms(stall_report.cpu_work), ms(stall_report.blocked_in_frame),
+                ms(stall_report.blocked_outside_frame), fmt::to_string(emu_ops),
+                fmt::to_string(bg_ops));
+    rasterizer.LogWorkerDiagnostics();
+
+    stall_report = StallReport{};
+    stall_report.last_snapshot = snapshot;
+    stall_report.last_report_time = now;
+}
+#endif
 
 void RendererVulkan::LimitFramesAheadOfGpu() {
     if (previous_game_frame_tick != 0) {

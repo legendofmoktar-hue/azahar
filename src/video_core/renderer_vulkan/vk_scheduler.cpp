@@ -93,15 +93,23 @@ void Scheduler::WaitWorker() {
 }
 
 void Scheduler::Wait(u64 tick) {
-    FirstUseTimer gpu_wait_timer{FirstUseMetric::SchedulerGPUWait};
-    const auto wait_begin = std::chrono::steady_clock::now();
     if (tick >= master_semaphore->CurrentTick()) {
-        // Make sure we are not waiting for the current tick without signalling
+        // Make sure we are not waiting for the current tick without signalling.
+        // This is CPU submission work, it is not part of the blocking time below.
+        FirstUseTimer flush_timer{FirstUseMetric::SchedulerFlush};
         Flush();
     }
-    master_semaphore->Wait(tick);
-    if (on_wait) {
-        on_wait(std::chrono::steady_clock::now() - wait_begin);
+    if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+        // Only the wait on the GPU timeline semaphore is blocking time.
+        const auto wait_begin = std::chrono::steady_clock::now();
+        master_semaphore->Wait(tick);
+        const auto waited = std::chrono::steady_clock::now() - wait_begin;
+        GetVulkanFirstUseStats().Record(FirstUseMetric::SchedulerGpuWait, waited);
+        if (on_wait) {
+            on_wait(waited);
+        }
+    } else {
+        master_semaphore->Wait(tick);
     }
 }
 

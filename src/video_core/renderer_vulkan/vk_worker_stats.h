@@ -145,26 +145,38 @@ private:
     std::atomic<u64> max_shader_wait_ns{};
 };
 
+/// Aggregated timings of first-use work. The first group runs on the emulation thread, the
+/// second one on background worker threads (and therefore does not block the emulation thread by
+/// itself). Names state what is measured:
+///  - CPU time of a call is never reported as GPU time.
+///  - Driver probe: vkCreateGraphicsPipelines with FAIL_ON_PIPELINE_COMPILE_REQUIRED, which only
+///    succeeds when the driver pipeline cache already holds the pipeline.
 enum class FirstUseMetric : std::size_t {
-    ShaderGLSLCompile,
-    ShaderModuleCreate,
-    PipelineCreate,
-    SyncPipelineCreate,
-    PipelineCacheHit,
-    PipelineCacheMiss,
-    PipelineFirstUse,
-    TextureDecode,
-    TextureImageCreate,
-    TextureUpload,
-    SchedulerGPUWait,
-    SchedulerWorkerWait,
+    // Emulation thread.
+    PipelineNew,         ///< A pipeline object was created in the in-memory cache (count only).
+    DriverProbeHit,      ///< Synchronous driver-cache probe returned a pipeline.
+    DriverProbeMiss,     ///< Synchronous driver-cache probe reported "compile required".
+    TextureStaging,      ///< Staging buffer Map (may include a stream-buffer wrap wait).
+    TextureDecode,       ///< CPU decode of guest texture data into the staging buffer.
+    TextureImageCreate,  ///< Host image allocation and view creation.
+    TextureUploadRecord, ///< CPU time recording the upload command. Not GPU transfer time.
+    SchedulerFlush,      ///< CPU time submitting the current command buffer.
+    SchedulerGpuWait,    ///< Blocked on the GPU timeline semaphore only.
+    SchedulerWorkerWait, ///< Blocked until the scheduler worker drained its queue.
+    // Background threads.
+    BgShaderGlsl,      ///< GLSL -> SPIR-V compilation (shader workers).
+    BgShaderModule,    ///< vkCreateShaderModule (shader workers).
+    BgPipelineCompile, ///< Blocking vkCreateGraphicsPipelines without fail-on-compile.
     Count,
 };
 
-/// Android-only aggregate timings used to classify unusually long system frames.
+/// Lock-free aggregate timings. The class itself is always functional (so it can be tested on
+/// every platform); the instrumentation call sites are Android-only.
 class VulkanFirstUseStats {
 public:
     static constexpr std::size_t MetricCount = static_cast<std::size_t>(FirstUseMetric::Count);
+    static constexpr std::size_t FirstBackgroundMetric =
+        static_cast<std::size_t>(FirstUseMetric::BgShaderGlsl);
 
     struct MetricSnapshot {
         u64 count{};
@@ -177,35 +189,35 @@ public:
     };
 
     void Record(FirstUseMetric metric, std::chrono::steady_clock::duration duration = {}) noexcept {
-        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
-            const auto index = static_cast<std::size_t>(metric);
-            const auto count_ns =
-                std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
-            const u64 ns = count_ns > 0 ? static_cast<u64>(count_ns) : 0;
-            counters[index].count.fetch_add(1, std::memory_order_relaxed);
-            counters[index].total_ns.fetch_add(ns, std::memory_order_relaxed);
-            UpdateMax(counters[index].max_ns, ns);
-        }
+        const auto index = static_cast<std::size_t>(metric);
+        const auto count_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
+        const u64 ns = count_ns > 0 ? static_cast<u64>(count_ns) : 0;
+        counters[index].count.fetch_add(1, std::memory_order_relaxed);
+        counters[index].total_ns.fetch_add(ns, std::memory_order_relaxed);
+        UpdateMax(counters[index].max_ns, ns);
     }
 
-    Snapshot Get() const noexcept {
+    /// Reads all counters. With `reset_max` the maxima are atomically read and cleared, so they
+    /// describe only the period since the previous reset instead of the whole session.
+    Snapshot Get(bool reset_max = false) noexcept {
         Snapshot snapshot{};
-        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
-            for (std::size_t i = 0; i < MetricCount; ++i) {
-                snapshot.metrics[i] = {
-                    .count = counters[i].count.load(std::memory_order_relaxed),
-                    .total_ns = counters[i].total_ns.load(std::memory_order_relaxed),
-                    .max_ns = counters[i].max_ns.load(std::memory_order_relaxed),
-                };
-            }
+        for (std::size_t i = 0; i < MetricCount; ++i) {
+            snapshot.metrics[i] = {
+                .count = counters[i].count.load(std::memory_order_relaxed),
+                .total_ns = counters[i].total_ns.load(std::memory_order_relaxed),
+                .max_ns = reset_max ? counters[i].max_ns.exchange(0, std::memory_order_relaxed)
+                                    : counters[i].max_ns.load(std::memory_order_relaxed),
+            };
         }
         return snapshot;
     }
 
     static constexpr std::array<std::string_view, MetricCount> MetricNames{
-        "shader_glsl",        "shader_module",       "pipeline",           "pipeline_sync",
-        "pipeline_cache_hit", "pipeline_cache_miss", "pipeline_first_use", "texture_decode",
-        "texture_image",      "texture_upload",      "scheduler_gpu_wait", "scheduler_worker_wait"};
+        "pipeline_new",       "driver_probe_hit",  "driver_probe_miss",  "texture_staging",
+        "texture_decode",     "texture_image",     "texture_upload_cpu", "sched_flush_cpu",
+        "sched_gpu_wait",     "sched_worker_wait", "bg_shader_glsl",     "bg_shader_module",
+        "bg_pipeline_compile"};
 
 private:
     struct Counters {
@@ -229,6 +241,7 @@ inline VulkanFirstUseStats& GetVulkanFirstUseStats() {
     return stats;
 }
 
+/// Records the lifetime of the object under `metric`. Android only.
 class FirstUseTimer {
 public:
     explicit FirstUseTimer(FirstUseMetric metric) noexcept : metric{metric} {
@@ -251,7 +264,6 @@ private:
     std::chrono::steady_clock::time_point start{};
 };
 
-namespace detail {
 /// Declared as the first base of MeasuredThreadWorker so that it is destroyed after the worker
 /// threads have been joined: running tasks touch these counters until then.
 struct WorkerStatsHolder {
@@ -260,18 +272,17 @@ struct WorkerStatsHolder {
     WorkerPoolStats stats;
     std::string_view label;
 };
-} // namespace detail
 
 /// Common::ThreadWorker that also records WorkerPoolStats. Only QueueWork() is wrapped; the
 /// queueing, wake-up and shutdown behaviour is the unchanged base implementation.
-class MeasuredThreadWorker : private detail::WorkerStatsHolder, public Common::ThreadWorker {
+class MeasuredThreadWorker : private WorkerStatsHolder, public Common::ThreadWorker {
 public:
     /// A summary is logged every this many completed tasks / waits (never per task).
     static constexpr u64 LOG_INTERVAL = 128;
     static constexpr u64 WAIT_LOG_INTERVAL = 64;
 
     MeasuredThreadWorker(std::size_t num_workers, std::string_view name)
-        : detail::WorkerStatsHolder{name}, Common::ThreadWorker{num_workers, name} {}
+        : WorkerStatsHolder{name}, Common::ThreadWorker{num_workers, name} {}
 
     template <class F>
     void QueueWork(F&& work) {
