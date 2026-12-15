@@ -113,15 +113,16 @@ public:
         accurate_color_truncation = color_truncation_;
     }
 
+    /// Stores the driver pipeline cache. Must be called from the emulation thread (the thread that
+    /// also replaces the cache when the title changes).
+    void SaveDriverPipelineDiskCache();
+
 private:
     friend ShaderDiskCache;
 
     /// Loads the driver pipeline cache
     void LoadDriverPipelineDiskCache(const std::atomic_bool& stop_loading = std::atomic_bool{false},
                                      const VideoCore::DiskResourceLoadCallback& callback = {});
-
-    /// Stores the generated pipeline cache
-    void SaveDriverPipelineDiskCache();
 
     /// Loads the shader disk cache
     void LoadDiskCache(const std::atomic_bool& stop_loading = std::atomic_bool{false},
@@ -167,6 +168,9 @@ private:
     Pica::Shader::Profile profile{};
     bool accurate_color_truncation{};
     vk::UniquePipelineCache driver_pipeline_cache;
+#ifdef __ANDROID__
+    std::size_t last_saved_driver_cache_size{};
+#endif
     vk::UniquePipelineLayout pipeline_layout;
     std::size_t num_worker_threads;
     MeasuredThreadWorker pipeline_workers;

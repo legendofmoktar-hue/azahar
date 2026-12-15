@@ -250,6 +250,10 @@ std::string PipelineCache::GetLoadFlagPath(u64 title_id) const {
 
 void PipelineCache::LoadDriverPipelineDiskCache(
     const std::atomic_bool& stop_loading, const VideoCore::DiskResourceLoadCallback& callback) {
+#ifdef __ANDROID__
+    // The driver cache object is about to be replaced; force the next save to write.
+    last_saved_driver_cache_size = 0;
+#endif
     vk::PipelineCacheCreateInfo cache_info{};
 
     if (callback) {
@@ -342,14 +346,41 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
     const auto cache_file_path =
         fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
 
+    const vk::Device device = instance.GetDevice();
+    const auto cache_data = device.getPipelineCacheData(*driver_pipeline_cache);
+
+#ifdef __ANDROID__
+    // The data of a cache that did not grow since the last save is the same, skip the file I/O.
+    if (cache_data.size() == last_saved_driver_cache_size) {
+        return;
+    }
+
+    // The process can be killed at any time. Write a temporary file and rename it over the
+    // cache so that a kill during the write cannot leave a truncated cache behind.
+    {
+        const auto temp_path = cache_file_path + ".tmp";
+        bool written = false;
+        {
+            FileUtil::IOFile temp_file{temp_path, "wb"};
+            written =
+                temp_file.IsOpen() &&
+                temp_file.WriteBytes(cache_data.data(), cache_data.size()) == cache_data.size();
+        }
+        if (written && FileUtil::Rename(temp_path, cache_file_path)) {
+            last_saved_driver_cache_size = cache_data.size();
+            return;
+        }
+        FileUtil::Delete(temp_path);
+        // Fall through to the direct write below.
+    }
+#endif
+
     FileUtil::IOFile cache_file{cache_file_path, "wb"};
     if (!cache_file.IsOpen()) {
         LOG_ERROR(Render_Vulkan, "Unable to open pipeline cache for writing");
         return;
     }
 
-    const vk::Device device = instance.GetDevice();
-    const auto cache_data = device.getPipelineCacheData(*driver_pipeline_cache);
     if (cache_file.WriteBytes(cache_data.data(), cache_data.size()) != cache_data.size()) {
         LOG_ERROR(Render_Vulkan, "Error during pipeline cache write");
         return;

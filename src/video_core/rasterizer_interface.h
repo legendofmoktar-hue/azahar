@@ -85,6 +85,10 @@ public:
 
     virtual void SwitchDiskResources([[maybe_unused]] u64 title_id) {}
 
+    /// Persists driver-level caches (e.g. the Vulkan pipeline cache) so they survive the process
+    /// being killed while the app is in the background. Call from the emulation thread.
+    virtual void SaveDriverCaches() {}
+
 #ifdef ENABLE_FREECAM
     virtual void SetFreeCam([[maybe_unused]] const std::array<f32, 16>& matrix,
                             [[maybe_unused]] bool skip_2d) {}

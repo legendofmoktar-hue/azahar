@@ -144,7 +144,10 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
 RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
+    const auto drain_begin = std::chrono::steady_clock::now();
     scheduler.WaitWorker();
+    ReportLongWait("emulation thread waiting for the scheduler worker to drain the frame",
+                   std::chrono::steady_clock::now() - drain_begin);
     res_cache.TickFrame();
 }
 
@@ -1125,6 +1128,10 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
 
 bool RasterizerVulkan::DiskResourcesLoadCrashed(u64 title_id) {
     return pipeline_cache.LoadCacheCrashed(title_id);
+}
+
+void RasterizerVulkan::SaveDriverCaches() {
+    pipeline_cache.SaveDriverPipelineDiskCache();
 }
 
 void RasterizerVulkan::SwitchDiskResources(u64 title_id) {

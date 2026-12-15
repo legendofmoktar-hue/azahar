@@ -80,6 +80,8 @@ public:
     /// Switches the disk resources to the specified title
     void SwitchDiskResources(u64 title_id) override;
 
+    void SaveDriverCaches() override;
+
     bool DiskResourcesLoadCrashed(u64 title_id) override;
 
 private:

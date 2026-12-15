@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -22,6 +23,34 @@ inline constexpr bool WORKER_DIAGNOSTICS_ENABLED = true;
 #else
 inline constexpr bool WORKER_DIAGNOSTICS_ENABLED = false;
 #endif
+
+/// Logs one line when a single blocking wait took 500 ms or more, naming where it happened.
+/// At most one line per 2 s is written, the number of waits skipped meanwhile is reported in the
+/// next line. Costs two clock reads per call site and nothing else for short waits. Android only.
+inline void ReportLongWait(std::string_view where, std::chrono::steady_clock::duration waited) {
+    if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
+        using namespace std::chrono_literals;
+        if (waited < 500ms) {
+            return;
+        }
+        static std::atomic<s64> last_log_ns{std::numeric_limits<s64>::min()};
+        static std::atomic<u32> suppressed{0};
+        const s64 now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+        s64 last = last_log_ns.load(std::memory_order_relaxed);
+        const bool within_window =
+            last != std::numeric_limits<s64>::min() && now_ns - last < 2'000'000'000;
+        if (within_window ||
+            !last_log_ns.compare_exchange_strong(last, now_ns, std::memory_order_relaxed)) {
+            suppressed.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        LOG_WARNING(Render_Vulkan, "LONG_WAIT {}: {} ms ({} other long waits not logged)", where,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(waited).count(),
+                    suppressed.exchange(0, std::memory_order_relaxed));
+    }
+}
 
 /// Lock-free counters for one worker pool. All counters are monotonic unsigned 64-bit values
 /// (nanosecond totals would take centuries to wrap), updated with relaxed atomics only.
@@ -197,7 +226,9 @@ public:
         } else {
             const auto begin = WorkerPoolStats::Clock::now();
             handle.WaitDone();
-            if (stats.OnWait(WorkerPoolStats::Clock::now() - begin) % WAIT_LOG_INTERVAL == 0) {
+            const auto waited = WorkerPoolStats::Clock::now() - begin;
+            ReportLongWait("pipeline_build (scheduler worker waiting for a pipeline)", waited);
+            if (stats.OnWait(waited) % WAIT_LOG_INTERVAL == 0) {
                 LogSummary();
             }
         }

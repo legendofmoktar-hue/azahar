@@ -423,6 +423,10 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
             }
         } else {
             system.DSP().SetOutputPaused(true);
+            // The app is usually paused because it moved to the background, where Android may
+            // kill the process without a clean shutdown. Persist the driver pipeline cache now
+            // so the next launch does not have to recompile the pipelines of this session.
+            system.GPU().Renderer().Rasterizer()->SaveDriverCaches();
             {
                 std::unique_lock pause_lock{paused_mutex};
                 running_cv.wait(pause_lock, [] { return !pause_emulation || stop_run; });
