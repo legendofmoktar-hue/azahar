@@ -193,7 +193,8 @@ public:
     static constexpr u64 LOG_INTERVAL = 128;
     static constexpr u64 WAIT_LOG_INTERVAL = 64;
 
-    MeasuredThreadWorker(std::size_t num_workers, std::string_view name, PerfDiag::Pool pool_)
+    MeasuredThreadWorker(std::size_t num_workers, std::string_view name,
+                         PerfDiag::Pool pool_ = PerfDiag::Pool::Pipeline)
         : detail::WorkerStatsHolder{name}, Common::ThreadWorker{num_workers, name}, pool{pool_},
           worker_count{num_workers} {}
 
