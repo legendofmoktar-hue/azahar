@@ -1055,6 +1055,22 @@
 
   <!-- Multiplayer -->
     <string name="multiplayer">Multiplayer</string>
+
+    <!-- Performance diagnostics -->
+    <string name="perf_diag_title">Performance diagnostics</string>
+    <string name="perf_diag_idle_message">Records frame times, worker queues, pipeline compilation, CPU, memory and thermal data while you play, then exports a report to the Downloads folder. Worker preset for the next game start: %1$s.</string>
+    <string name="perf_diag_recording_message">Recording. Play normally, then stop and export.</string>
+    <string name="perf_diag_exporting_message">Creating the report…</string>
+    <string name="perf_diag_start">Start recording</string>
+    <string name="perf_diag_stop_export">Stop and export</string>
+    <string name="perf_diag_worker_preset">Worker preset</string>
+    <string name="perf_diag_worker_preset_applied">Applies the next time a game is started.</string>
+    <string name="perf_diag_started">Diagnostic recording started</string>
+    <string name="perf_diag_start_failed">Could not start recording (still exporting?)</string>
+    <string name="perf_diag_not_recording">No recording is active</string>
+    <string name="perf_diag_exported">Reports saved to Downloads</string>
+    <string name="perf_diag_export_failed">Could not save the reports to Downloads</string>
+    <string name="perf_diag_error">Diagnostics error: %1$s</string>
     <string name="multiplayer_description">Host your own game room or join an existing one to play with people</string>
     <string name="multiplayer_room_title">Room: %1$s</string>
     <string name="multiplayer_console_id">Console ID：%1$s</string>

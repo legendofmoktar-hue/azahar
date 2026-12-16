@@ -400,6 +400,11 @@ class EmulationFragment :
                     true
                 }
 
+                R.id.menu_perf_diag -> {
+                    org.citra.citra_emu.utils.PerfDiagController.showDialog(emulationActivity)
+                    true
+                }
+
                 R.id.menu_multiplayer -> {
                     emulationActivity.displayMultiplayerDialog()
                     true

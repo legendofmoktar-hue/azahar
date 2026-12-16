@@ -68,6 +68,9 @@ add_library(citra_common STATIC EXCLUDE_FROM_ALL
     precompiled_headers.h
     quaternion.h
     ring_buffer.h
+    perf_diag.cpp
+    perf_diag.h
+    perf_diag_report.cpp
     scm_rev.cpp
     scm_rev.h
     scope_exit.h

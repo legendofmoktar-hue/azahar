@@ -11,6 +11,7 @@
 #include "common/alignment.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/texture.h"
@@ -1215,8 +1216,13 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     }
 
     const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
-    DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
-                  runtime.NeedsConversion(surface));
+    {
+        PerfDiag::ScopedMetric diag_decode{PerfDiag::Metric::TexDecode};
+        PerfDiag::Count(PerfDiag::Counter::TexDecodes);
+        PerfDiag::Count(PerfDiag::Counter::TexDecodeBytes, upload_data.size());
+        DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
+                      runtime.NeedsConversion(surface));
+    }
 
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);

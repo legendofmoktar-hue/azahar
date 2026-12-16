@@ -3,6 +3,7 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/frontend/emu_window.h"
@@ -246,6 +247,7 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height) {
 
 Frame* PresentWindow::GetRenderFrame() {
     MICROPROFILE_SCOPE(Vulkan_WaitPresent);
+    PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitPresent};
 
     // Wait for free presentation frames
     std::unique_lock lock{free_mutex};
@@ -284,7 +286,10 @@ Frame* PresentWindow::GetRenderFrame() {
 
 void PresentWindow::Present(Frame* frame) {
     if (!use_present_thread) {
-        scheduler.WaitWorker();
+        {
+            PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitWorker};
+            scheduler.WaitWorker();
+        }
         CopyToSwapchain(frame);
         free_queue.push(frame);
         return;

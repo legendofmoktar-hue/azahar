@@ -162,6 +162,7 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
     // The pipeline is currently being compiled. We can either wait for it
     // or skip the draw.
     if (is_pending) {
+        PerfDiag::Count(PerfDiag::Counter::PipelineDuplicateReq);
         return wait_built;
     }
 
@@ -169,22 +170,44 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
     const bool shaders_pending = std::any_of(
         stages.begin(), stages.end(), [](Shader* shader) { return shader && !shader->IsDone(); });
     if (!wait_built && shaders_pending) {
+        PerfDiag::Count(PerfDiag::Counter::PipelineNotQueued);
+        if (PerfDiag::CurrentPhase() == PerfDiag::Phase::Startup) {
+            PerfDiag::CountStartup(PerfDiag::StartupCounter::DiskCachePipelinesNotQueued);
+        }
         return false;
     }
 
     // Ask the driver if it can give us the pipeline quickly.
-    if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported() && Build(true)) {
-        return true;
+    if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported()) {
+        bool probed;
+        {
+            // Pipeline creation done synchronously on the calling (emulation) thread.
+            PerfDiag::ScopedMetric probe{PerfDiag::Metric::SyncPipelineProbe};
+            probed = Build(true);
+        }
+        if (probed) {
+            PerfDiag::Count(PerfDiag::Counter::PipelineSyncProbeOk);
+            return true;
+        }
     }
 
     // Fallback to (a)synchronous compilation
-    worker->QueueWork([this] { Build(); });
+    diag_startup = PerfDiag::CurrentPhase() == PerfDiag::Phase::Startup;
+    diag_state.store(1, std::memory_order_relaxed);
+    if (diag_startup) {
+        PerfDiag::CountStartup(PerfDiag::StartupCounter::DiskCachePipelinesQueued);
+    }
+    diag_task_id.store(worker->QueueWork([this] { Build(); }), std::memory_order_relaxed);
     is_pending = true;
     return wait_built;
 }
 
 bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
+    PerfDiag::TaskSetKind(PerfDiag::TaskKind::Pipeline);
+    if (!fail_on_compile_required) {
+        diag_state.store(2, std::memory_order_relaxed);
+    }
 
     const VertexInputState vertex_input = MakeVertexInputState(instance, info.state.vertex_layout);
     std::array<vk::VertexInputBindingDescription, MAX_VERTEX_BINDINGS> bindings;
@@ -353,7 +376,9 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
     }
 
+    const u64 create_begin = PerfDiag::NowNs();
     auto result = instance.GetDevice().createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    PerfDiag::TaskAddCreate(PerfDiag::NowNs() - create_begin);
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
     } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
@@ -362,6 +387,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         UNREACHABLE_MSG("Graphics pipeline creation failed!");
     }
 
+    diag_state.store(3, std::memory_order_relaxed);
     MarkDone();
     return true;
 }

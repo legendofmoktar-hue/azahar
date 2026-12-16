@@ -22,6 +22,7 @@
 
 #include "common/literals.h"
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/scope_exit.h"
 #include "video_core/custom_textures/material.h"
 #include "video_core/rasterizer_cache/texture_codec.h"
@@ -233,8 +234,13 @@ void Handle::Create(u32 width, u32 height, u32 levels, TextureType type, vk::For
     VkImage unsafe_image{};
     VkImageCreateInfo unsafe_image_info = static_cast<VkImageCreateInfo>(image_info);
 
-    VkResult result = vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &alloc_info,
-                                     &unsafe_image, &allocation, nullptr);
+    PerfDiag::Count(PerfDiag::Counter::TexAllocs);
+    VkResult result;
+    {
+        PerfDiag::ScopedMetric diag_alloc{PerfDiag::Metric::TexAlloc};
+        result = vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &alloc_info,
+                                &unsafe_image, &allocation, nullptr);
+    }
     if (result != VK_SUCCESS) [[unlikely]] {
         LOG_CRITICAL(Render_Vulkan, "Failed allocating image with error {}", result);
         UNREACHABLE();
@@ -317,6 +323,7 @@ TextureRuntime::TextureRuntime(const Instance& instance, Scheduler& scheduler,
 TextureRuntime::~TextureRuntime() = default;
 
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
+    PerfDiag::ScopedMetric diag_staging{PerfDiag::Metric::TexStaging};
     StreamBuffer& buffer = upload ? upload_buffer : download_buffer;
     const auto [data, offset, invalidate] = buffer.Map(size, 16);
     return VideoCore::StagingData{
@@ -926,6 +933,9 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
+    PerfDiag::ScopedMetric diag_upload{PerfDiag::Metric::TexUploadRecord};
+    PerfDiag::Count(PerfDiag::Counter::TexUploads);
+    PerfDiag::Count(PerfDiag::Counter::TexUploadBytes, staging.size);
     runtime.renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -1089,7 +1099,10 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
     SCOPE_EXIT({
-        scheduler.Finish();
+        {
+            PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitSchedulerFinish};
+            scheduler.Finish();
+        }
         runtime.download_buffer.Commit(staging.size);
     });
 
@@ -1118,7 +1131,10 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 void Surface::DownloadScaledForDebug(const VideoCore::BufferTextureCopy& download,
                                      const VideoCore::StagingData& staging) {
     SCOPE_EXIT({
-        scheduler.Finish();
+        {
+            PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitSchedulerFinish};
+            scheduler.Finish();
+        }
         runtime.download_buffer.Commit(staging.size);
     });
 

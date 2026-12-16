@@ -18,6 +18,7 @@
 #ifdef ENABLE_GDBSTUB
 #include "core/gdbstub/gdbstub.h"
 #endif
+#include "common/perf_diag.h"
 #include "core/hle/kernel/svc.h"
 #include "core/memory.h"
 
@@ -78,6 +79,12 @@ public:
     }
     bool MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) override {
         return memory.WriteExclusive64(vaddr, value, expected);
+    }
+
+    void PreCodeTranslationHook(bool, VAddr, Dynarmic::A32::IREmitter&) override {
+        // Diagnostics only: counts guest instructions passing through the translator (one call per
+        // translated instruction). Costs one relaxed load when no recording is active.
+        PerfDiag::JitTranslatorCalled();
     }
 
     void InterpreterFallback(VAddr pc, std::size_t num_instructions) override {
@@ -196,6 +203,8 @@ void ARM_Dynarmic::Run() {
         return;
     }
 
+    PerfDiag::Count(PerfDiag::Counter::JitRunCalls);
+    PerfDiag::ScopedMetric diag_run{PerfDiag::Metric::JitRun};
     jit->Run();
 }
 
@@ -314,12 +323,16 @@ void ARM_Dynarmic::PrepareReschedule() {
 }
 
 void ARM_Dynarmic::ClearInstructionCache() {
+    PerfDiag::Count(PerfDiag::Counter::JitClears);
+    PerfDiag::ScopedMetric diag_clear{PerfDiag::Metric::JitInvalidate};
     for (const auto& j : jits) {
         j.second->ClearCache();
     }
 }
 
 void ARM_Dynarmic::InvalidateCacheRange(u32 start_address, std::size_t length) {
+    PerfDiag::Count(PerfDiag::Counter::JitInvalidations);
+    PerfDiag::ScopedMetric diag_invalidate{PerfDiag::Metric::JitInvalidate};
     jit->InvalidateCacheRange(start_address, length);
 }
 

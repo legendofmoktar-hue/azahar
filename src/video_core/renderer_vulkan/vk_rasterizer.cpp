@@ -7,6 +7,7 @@
 #include "common/logging/log.h"
 #include "common/math_util.h"
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/loader/loader.h"
@@ -145,7 +146,10 @@ RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
     const auto drain_begin = std::chrono::steady_clock::now();
-    scheduler.WaitWorker();
+    {
+        PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitWorker};
+        scheduler.WaitWorker();
+    }
     ReportLongWait("emulation thread waiting for the scheduler worker to drain the frame",
                    std::chrono::steady_clock::now() - drain_begin);
     res_cache.TickFrame();

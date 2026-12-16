@@ -4,6 +4,7 @@
 
 #include "common/common_paths.h"
 #include "common/file_util.h"
+#include "common/perf_diag.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
 #include "common/static_lru_cache.h"
@@ -125,6 +126,7 @@ ShaderDiskCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
             shader.program = std::move(program);
             const vk::Device device = parent.instance.GetDevice();
             parent.shader_workers.QueueWork([device, &shader, this, spirv_id] {
+                PerfDiag::TaskSetKind(PerfDiag::TaskKind::VertexShader);
                 auto spirv = CompileGLSL(shader.program, vk::ShaderStageFlagBits::eVertex);
                 AppendVSSPIRV(vs_cache, spirv, spirv_id);
                 shader.program.clear();
@@ -166,6 +168,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
         LOG_NEW_OBJECT(Render_Vulkan, "New FS config {:016X}", fs_config_hash);
 
         parent.shader_workers.QueueWork([fs_config, user, this, &shader, fs_config_hash]() {
+            PerfDiag::TaskSetKind(PerfDiag::TaskKind::FragmentShader);
             std::vector<u32> spirv;
             const bool use_spirv = parent.profile.vk_use_spirv_generator;
             if (use_spirv && !fs_config.UsesSpirvIncompatibleConfig()) {
@@ -221,6 +224,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
             LOG_NEW_OBJECT(Render_Vulkan, "New GS config {:016X}", gs_config_hash);
 
             parent.shader_workers.QueueWork([gs_config, this, &shader, gs_config_hash]() {
+                PerfDiag::TaskSetKind(PerfDiag::TaskKind::GeometryShader);
                 ExtraFixedGSConfig extra;
                 extra.use_clip_planes = parent.profile.has_clip_planes;
                 extra.separable_shader = true;
@@ -249,6 +253,8 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
     u64 optimized_hash = info.state.OptimizedHash(parent.instance, parent.vertex_program_id);
 
     auto [it, new_pipeline] = graphics_pipelines.try_emplace(optimized_hash);
+    PerfDiag::Count(new_pipeline ? PerfDiag::Counter::PipelineLookupMiss
+                                 : PerfDiag::Counter::PipelineLookupHit);
     if (new_pipeline) {
         if (!parent.instance.UseGeometryShaders() ||
             parent.instance.IsFragmentShaderBarycentricSupported()) {
@@ -1469,6 +1475,7 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
                 shaders[ProgramType::GS] = nullptr;
             }
 
+            PerfDiag::CountStartup(PerfDiag::StartupCounter::DiskCachePipelinesDiscovered);
             // Build the pipeline using the cached pipeline info.
             // The dynamic state can be left default initialized.
             PipelineInfo info{};
@@ -1482,6 +1489,8 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
             // The cached shaders are compiled above, so a pipeline that is not built yet was queued
             if (!it_pl.value()->TryBuild(false)) {
                 loaded_cached_pipelines.push_back(it_pl.value().get());
+            } else {
+                PerfDiag::CountStartup(PerfDiag::StartupCounter::DiskCachePipelinesDone);
             }
 
             LOG_DEBUG(Render_Vulkan, "    built.");

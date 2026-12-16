@@ -8,6 +8,7 @@
 #include "common/file_util.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -41,6 +42,12 @@ constexpr std::size_t ANDROID_WORKERS_PER_POOL = 2;
 
 std::size_t GetWorkersPerPool() {
 #ifdef __ANDROID__
+    // Diagnostic preset chosen by the user before starting the game (1, 2 or 4). Not changed
+    // while a game is running, and the default stays ANDROID_WORKERS_PER_POOL.
+    const u32 override_workers = PerfDiag::GetWorkerOverride();
+    if (override_workers == 1 || override_workers == 2 || override_workers == 4) {
+        return override_workers;
+    }
     return ANDROID_WORKERS_PER_POOL;
 #else
     return std::max(std::thread::hardware_concurrency(), 2U) / 2;
@@ -103,8 +110,8 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       update_queue{update_queue_}, num_worker_threads{GetWorkersPerPool()},
-      pipeline_workers{num_worker_threads, "Pipeline workers"},
-      shader_workers{num_worker_threads, "Shader workers"},
+      pipeline_workers{num_worker_threads, "Pipeline workers", PerfDiag::Pool::Pipeline},
+      shader_workers{num_worker_threads, "Shader workers", PerfDiag::Pool::Shader},
       descriptor_heaps{
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), BUFFER_BINDINGS, 32},
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), TEXTURE_BINDINGS<1>},
@@ -113,6 +120,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
           instance, vk::ShaderStageFlagBits::eVertex,
           GLSL::GenerateTrivialVertexShader(instance.IsShaderClipDistanceSupported(), true)} {
     scheduler.RegisterOnDispatch([this] { update_queue.Flush(); });
+    PerfDiag::SetPoolProvider([this] {
+        return std::vector<PerfDiag::PoolCounters>{pipeline_workers.GetPoolCounters(),
+                                                   shader_workers.GetPoolCounters()};
+    });
     profile = Pica::Shader::Profile{
         .enable_accurate_mul = false,
         .has_separable_shaders = true,
@@ -163,6 +174,7 @@ void PipelineCache::BuildLayout() {
 }
 
 PipelineCache::~PipelineCache() {
+    PerfDiag::ClearPoolProvider();
     pipeline_workers.WaitForRequests();
     shader_workers.WaitForRequests();
     pipeline_workers.LogSummary();
@@ -173,8 +185,14 @@ PipelineCache::~PipelineCache() {
 void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
                               const VideoCore::DiskResourceLoadCallback& callback) {
     const bool flag_set = SetCacheLoadFlag(GetProgramID());
-    LoadDriverPipelineDiskCache(stop_loading, callback);
-    LoadDiskCache(stop_loading, callback);
+    PerfDiag::OnCacheLoadBegin();
+    {
+        // Tasks queued from here on belong to cache loading, not to gameplay.
+        PerfDiag::ScopedPhase startup_phase{PerfDiag::Phase::Startup};
+        LoadDriverPipelineDiskCache(stop_loading, callback);
+        LoadDiskCache(stop_loading, callback);
+    }
+    PerfDiag::OnCacheLoadEnd();
     if (flag_set) {
         QueueClearCacheLoadFlag(GetProgramID());
     }
@@ -212,7 +230,12 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
     LoadDriverPipelineDiskCache(stop_loading, nullptr);
 
     // Switch the disk shader cache after driver cache is switched
-    SwitchDiskCache(title_id, stop_loading, callback);
+    PerfDiag::OnCacheLoadBegin();
+    {
+        PerfDiag::ScopedPhase startup_phase{PerfDiag::Phase::Startup};
+        SwitchDiskCache(title_id, stop_loading, callback);
+    }
+    PerfDiag::OnCacheLoadEnd();
     if (flag_set) {
         QueueClearCacheLoadFlag(title_id);
     }
@@ -471,6 +494,7 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     if (last_lookup_pipeline && last_lookup_cache == curr_disk_cache.get() &&
         last_lookup_program_id == vertex_program_id && info == last_lookup_state) {
         pipeline = last_lookup_pipeline;
+        PerfDiag::Count(PerfDiag::Counter::PipelineLookupFast);
     } else {
         pipeline = curr_disk_cache->GetPipeline(info);
         last_lookup_state = info;
@@ -485,6 +509,8 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     const bool is_dirty = scheduler.IsStateDirty(StateFlags::Pipeline);
     const bool pipeline_dirty = (current_pipeline != pipeline) || is_dirty;
     scheduler.Record([this, is_dirty, pipeline_dirty, pipeline,
+                      // Frame that issued the draw, kept for attributing the wait below.
+                      origin_frame = PerfDiag::CurrentFrame(),
                       current_dynamic = current_info.dynamic_info, dynamic = info.dynamic_info,
                       descriptor_sets = bound_descriptor_sets, offsets = offsets,
                       current_rasterization = current_info.state.rasterization,
@@ -499,7 +525,7 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
                       write_mask =
                           info.GetFinalColorWriteMask(instance)](vk::CommandBuffer cmdbuf) {
         if (pipeline_dirty) {
-            pipeline_workers.WaitPipelineDone(*pipeline);
+            pipeline_workers.WaitPipelineDone(*pipeline, origin_frame);
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
         }
 

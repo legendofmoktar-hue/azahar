@@ -203,6 +203,13 @@ object NativeLibrary {
      */
     external fun isRunning(): Boolean
 
+    /** Performance diagnostics (see PerfDiagController). */
+    external fun perfDiagStart(): Boolean
+    external fun perfDiagStopAndExport(directory: String): Boolean
+    external fun perfDiagStatus(): String
+    external fun perfDiagReportThermal(thermalStatus: Int, batteryTempC10: Int)
+    external fun perfDiagSetWorkerPreset(workersPerPool: Int)
+
     /**
      * Returns the title ID of the currently running title, or 0 on failure.
      */

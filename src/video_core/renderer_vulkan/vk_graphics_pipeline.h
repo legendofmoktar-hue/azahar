@@ -343,7 +343,21 @@ public:
         return *pipeline;
     }
 
+    // Diagnostics: which worker task builds this pipeline and in what state it is.
+    [[nodiscard]] bool DiagBuildRunning() const noexcept {
+        return diag_state.load(std::memory_order_relaxed) == 2;
+    }
+    [[nodiscard]] bool DiagBuildStartup() const noexcept {
+        return diag_startup;
+    }
+    [[nodiscard]] u64 DiagBuildTask() const noexcept {
+        return diag_task_id.load(std::memory_order_relaxed);
+    }
+
 private:
+    std::atomic<u64> diag_task_id{0};
+    std::atomic<u8> diag_state{0}; ///< 0 none, 1 queued, 2 running, 3 done
+    bool diag_startup{};
     const Instance& instance;
     RenderManager& renderpass_cache;
     MeasuredThreadWorker* worker;

@@ -31,6 +31,7 @@
 #include "common/logging/backend.h"
 #include "common/logging/log.h"
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/play_time_manager.h"
 #include "common/scm_rev.h"
 #include "common/scope_exit.h"
@@ -70,6 +71,7 @@
 #include "jni/id_cache.h"
 #include "jni/input_manager.h"
 #include "jni/ndk_motion.h"
+#include "jni/perf_diag_android.h"
 #include "multiplayer.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
@@ -1367,6 +1369,33 @@ void Java_org_citra_citra_1emu_NativeLibrary_deleteVulkanShaderCache(JNIEnv* env
 void JNICALL Java_org_citra_citra_1emu_NativeLibrary_addDefaultSetting(JNIEnv* env, jobject obj,
                                                                        jstring key, jstring value) {
     Config::AddDefaultSettingValue(GetJString(env, key), GetJString(env, value));
+}
+
+jboolean JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagStart(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj) {
+    return PerfDiagAndroid::Start();
+}
+
+jboolean JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagStopAndExport(JNIEnv* env,
+                                                                               jobject obj,
+                                                                               jstring directory) {
+    return PerfDiagAndroid::StopAndExport(GetJString(env, directory));
+}
+
+jstring JNICALL
+Java_org_citra_citra_1emu_NativeLibrary_perfDiagStatus(JNIEnv* env, [[maybe_unused]] jobject obj) {
+    return env->NewStringUTF(PerfDiagAndroid::Status().c_str());
+}
+
+void JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagReportThermal(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj, jint thermal_status,
+    jint battery_temp_c10) {
+    PerfDiag::ReportThermal(thermal_status, battery_temp_c10);
+}
+
+void JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagSetWorkerPreset(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj, jint workers_per_pool) {
+    PerfDiag::SetWorkerOverride(workers_per_pool > 0 ? static_cast<u32>(workers_per_pool) : 0);
 }
 
 } // extern "C"

@@ -57,6 +57,8 @@ class CitraApplication : Application() {
 
         NativeLibrary.logDeviceInfo()
         logDeviceInfo()
+        // Diagnostic worker-count preset chosen earlier by the user (takes effect at game start).
+        org.citra.citra_emu.utils.PerfDiagController.applyStoredWorkerPreset(applicationContext)
         createNotificationChannel()
         NativeLibrary.playTimeManagerInit()
     }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <chrono>
+#include <string>
 
 struct APerformanceHintSession;
 
@@ -19,6 +20,9 @@ public:
 
     /// Reports the duration of the last frame's work, and the target duration for the next one.
     void ReportWork(std::chrono::nanoseconds actual, std::chrono::nanoseconds target);
+
+    /// Diagnostics: "active, target N us", "not created" or "unavailable".
+    static std::string DiagnosticStatus();
 
 private:
     APerformanceHintSession* session{};

@@ -68,6 +68,11 @@
         android:title="@string/application_settings" />
 
     <item
+        android:id="@+id/menu_perf_diag"
+        android:icon="@drawable/ic_settings"
+        android:title="@string/perf_diag_title" />
+
+    <item
         android:id="@+id/menu_multiplayer"
         android:icon="@drawable/ic_network"
         android:title="@string/multiplayer" />

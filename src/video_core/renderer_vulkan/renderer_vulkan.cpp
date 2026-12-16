@@ -6,6 +6,7 @@
 #include "common/logging/log.h"
 #include "common/memory_detect.h"
 #include "common/microprofile.h"
+#include "common/perf_diag.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/frontend/emu_window.h"
@@ -130,6 +131,29 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
     BuildLayouts();
     BuildPipelines();
     CreateScreenTextures();
+    // Facts for the diagnostics report. Read from data the instance already holds; nothing is
+    // queried from the GPU and no timestamp queries are issued.
+    PerfDiag::SetInfoProvider([this] {
+        std::vector<PerfDiag::KeyValue> kv;
+        const auto physical = instance.GetPhysicalDevice();
+        const auto props = physical.getProperties();
+        const auto families = physical.getQueueFamilyProperties();
+        const u32 family = instance.GetGraphicsQueueFamilyIndex();
+        const u32 valid_bits = family < families.size() ? families[family].timestampValidBits : 0;
+        kv.emplace_back("renderer_backend", "Vulkan");
+        kv.emplace_back("gpu_name", std::string{instance.GetModelName()});
+        kv.emplace_back("gpu_driver_version", std::to_string(instance.GetDriverVersion()));
+        kv.emplace_back("gpu_vulkan_api",
+                        fmt::format("{}.{}.{}", VK_API_VERSION_MAJOR(instance.ApiVersion()),
+                                    VK_API_VERSION_MINOR(instance.ApiVersion()),
+                                    VK_API_VERSION_PATCH(instance.ApiVersion())));
+        kv.emplace_back("gpu_timestamp_valid_bits_graphics_queue", std::to_string(valid_bits));
+        kv.emplace_back("gpu_timestamp_period_ns", fmt::format("{}", props.limits.timestampPeriod));
+        kv.emplace_back("gpu_timestamp_supported_by_device", valid_bits > 0 ? "yes" : "no");
+        kv.emplace_back("gpu_timestamps_used_by_this_build",
+                        "no (GPU execution time not measured)");
+        return kv;
+    });
     if (secondary_window) {
         secondary_present_window_ptr = std::make_unique<PresentWindow>(
             *secondary_window, instance, scheduler, IsLowRefreshRate());
@@ -137,6 +161,7 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
 }
 
 RendererVulkan::~RendererVulkan() {
+    PerfDiag::ClearInfoProvider();
     vk::Device device = instance.GetDevice();
     scheduler.Finish();
     main_present_window.WaitPresent();
@@ -1178,12 +1203,17 @@ void RendererVulkan::SwapBuffers() {
     system.perf_stats->EndSwap();
     rasterizer.TickFrame();
     EndFrame();
+    // End of the emulated frame: closes the frame record and advances the frame id.
+    PerfDiag::OnFrameBoundary();
 }
 
 void RendererVulkan::LimitFramesAheadOfGpu() {
     if (previous_game_frame_tick != 0) {
         const auto wait_begin = std::chrono::steady_clock::now();
-        scheduler.Wait(previous_game_frame_tick);
+        {
+            PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitGpuPrevFrame};
+            scheduler.Wait(previous_game_frame_tick);
+        }
         ReportLongWait("emulation thread waiting for the GPU (previous frame)",
                        std::chrono::steady_clock::now() - wait_begin);
     }

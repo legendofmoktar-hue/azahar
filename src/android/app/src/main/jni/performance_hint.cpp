@@ -2,9 +2,12 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <atomic>
 #include <cstdint>
 #include <dlfcn.h>
+#include <fmt/format.h>
 #include <unistd.h>
+#include "common/common_types.h"
 #include "common/logging/log.h"
 #include "jni/performance_hint.h"
 
@@ -45,7 +48,21 @@ const HintApi* GetApi() {
     return loaded ? &api : nullptr;
 }
 
+std::atomic<int> g_diag_state{0}; // 0 not created, 1 active, 2 creation failed
+std::atomic<s64> g_diag_target_ns{0};
+
 } // Anonymous namespace
+
+std::string PerformanceHintSession::DiagnosticStatus() {
+    switch (g_diag_state.load(std::memory_order_relaxed)) {
+    case 1:
+        return fmt::format("active, last target {} us", g_diag_target_ns.load() / 1000);
+    case 2:
+        return "session creation failed or API unavailable";
+    default:
+        return "no session created yet";
+    }
+}
 
 PerformanceHintSession::PerformanceHintSession(std::chrono::nanoseconds target)
     : current_target{target} {
@@ -59,6 +76,8 @@ PerformanceHintSession::PerformanceHintSession(std::chrono::nanoseconds target)
     if (manager) {
         session = api->create_session(manager, &tid, 1, target.count());
     }
+    g_diag_state.store(session ? 1 : 2, std::memory_order_relaxed);
+    g_diag_target_ns.store(target.count(), std::memory_order_relaxed);
     if (session) {
         LOG_INFO(Frontend, "Performance hint session created, target {} us", target.count() / 1000);
     } else {
@@ -81,6 +100,7 @@ void PerformanceHintSession::ReportWork(std::chrono::nanoseconds actual,
     if (target != current_target) {
         api->update_target(session, target.count());
         current_target = target;
+        g_diag_target_ns.store(target.count(), std::memory_order_relaxed);
     }
     if (actual.count() > 0) {
         api->report_actual(session, actual.count());
