@@ -18,10 +18,10 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.io.File
 import org.citra.citra_emu.CitraApplication
 import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
-import java.io.File
 
 /**
  * Start / stop / export of the on-device performance diagnostics. All measuring and report
@@ -52,8 +52,7 @@ object PerfDiagController {
         }
     }
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Worker preset chosen for the next game start: 0 = default (2+2), or 1, 2, 4. */
     fun applyStoredWorkerPreset(context: Context) {
@@ -80,29 +79,30 @@ object PerfDiagController {
     }
 
     fun showDialog(activity: AppCompatActivity) {
-        val status = NativeLibrary.perfDiagStatus()
-        val builder = MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.perf_diag_title)
-        when (status) {
-            "recording" -> builder
-                .setMessage(R.string.perf_diag_recording_message)
-                .setPositiveButton(R.string.perf_diag_stop_export) { _, _ -> stopAndExport(activity) }
-                .setNegativeButton(android.R.string.cancel, null)
+        val builder = MaterialAlertDialogBuilder(activity).setTitle(R.string.perf_diag_title)
+        when (NativeLibrary.perfDiagStatus()) {
+            "recording" -> {
+                builder.setMessage(R.string.perf_diag_recording_message)
+                builder.setPositiveButton(R.string.perf_diag_stop_export) { _, _ ->
+                    stopAndExport(activity)
+                }
+                builder.setNegativeButton(android.R.string.cancel, null)
+            }
 
-            "exporting" -> builder
-                .setMessage(R.string.perf_diag_exporting_message)
-                .setPositiveButton(android.R.string.ok, null)
+            "exporting" -> {
+                builder.setMessage(R.string.perf_diag_exporting_message)
+                builder.setPositiveButton(android.R.string.ok, null)
+            }
 
-            else -> builder
-                .setMessage(
-                    activity.getString(
-                        R.string.perf_diag_idle_message,
-                        workerPresetLabel(activity)
-                    )
-                )
-                .setPositiveButton(R.string.perf_diag_start) { _, _ -> start(activity) }
-                .setNeutralButton(R.string.perf_diag_worker_preset) { _, _ -> chooseWorkers(activity) }
-                .setNegativeButton(android.R.string.cancel, null)
+            else -> {
+                val label = workerPresetLabel(activity)
+                builder.setMessage(activity.getString(R.string.perf_diag_idle_message, label))
+                builder.setPositiveButton(R.string.perf_diag_start) { _, _ -> start(activity) }
+                builder.setNeutralButton(R.string.perf_diag_worker_preset) { _, _ ->
+                    chooseWorkers(activity)
+                }
+                builder.setNegativeButton(android.R.string.cancel, null)
+            }
         }
         builder.show()
     }
@@ -160,12 +160,13 @@ object PerfDiagController {
                         // Copying is file I/O, keep it off the main thread.
                         Thread {
                             val ok = copyToDownloads(context, dir)
+                            val message = if (ok) {
+                                R.string.perf_diag_exported
+                            } else {
+                                R.string.perf_diag_export_failed
+                            }
                             handler.post {
-                                Toast.makeText(
-                                    context,
-                                    if (ok) R.string.perf_diag_exported else R.string.perf_diag_export_failed,
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                             }
                         }.start()
                     }

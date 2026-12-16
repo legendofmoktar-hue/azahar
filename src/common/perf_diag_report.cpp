@@ -134,7 +134,7 @@ std::string KbToMb(s64 kb) {
                   : fmt::format("{:.0f} MB", static_cast<double>(kb) / 1024.0);
 }
 
-constexpr double CLK_TCK = 100.0; // Android/Linux USER_HZ
+constexpr double USER_HZ_TICKS = 100.0; // Android/Linux USER_HZ
 
 } // namespace
 
@@ -263,7 +263,11 @@ PoolReport ComputePool(const Capture& c, bool shader_pool, const std::vector<Tas
         }
     }
     std::sort(pts.begin(), pts.end(), [](const Point& a, const Point& b) {
-        return a.t != b.t ? a.t < b.t : (a.dq + a.dr) > (b.dq + b.dr);
+        if (a.t != b.t) {
+            return a.t < b.t;
+        }
+        // At equal times process submits and starts before finishes.
+        return a.dq + a.dr > b.dq + b.dr;
     });
     s64 queued = 0, running = 0;
     for (const auto& p : pts) {
@@ -375,7 +379,7 @@ Analysis Analyze(const Capture& c) {
                 if (dt > 0) {
                     const double pct =
                         static_cast<double>(s.proc_cpu_ticks - c.samples[i - 1].proc_cpu_ticks) /
-                        CLK_TCK / dt * 100.0;
+                        USER_HZ_TICKS / dt * 100.0;
                     cpu_sum += pct;
                     ++cpu_n;
                     a.proc_cpu_max_percent = std::max(a.proc_cpu_max_percent, pct);
@@ -400,7 +404,7 @@ Analysis Analyze(const Capture& c) {
                         name = n;
                     }
                 }
-                by_name[name] += ticks / CLK_TCK / thread_span_s * 100.0;
+                by_name[name] += ticks / USER_HZ_TICKS / thread_span_s * 100.0;
             }
             for (const auto& kv : by_name) {
                 a.top_threads.push_back(kv);
@@ -1081,9 +1085,9 @@ std::string RenderEventsCsv(const Capture& c) {
         double cpu = -1;
         if (i > 0 && s.proc_cpu_ticks >= 0 && c.samples[i - 1].proc_cpu_ticks >= 0) {
             const double dt = Ms(s.t_ns - c.samples[i - 1].t_ns) / 1000.0;
-            cpu = dt > 0
-                      ? (s.proc_cpu_ticks - c.samples[i - 1].proc_cpu_ticks) / CLK_TCK / dt * 100.0
-                      : -1;
+            cpu = dt > 0 ? (s.proc_cpu_ticks - c.samples[i - 1].proc_cpu_ticks) / USER_HZ_TICKS /
+                               dt * 100.0
+                         : -1;
         }
         rows.push_back({s.t_ns, fmt::format("SAMPLE,{:.6f},,,,,system,{:.3f},,,,,,,,,{}\n",
                                             ts(s.t_ns), cpu, CsvEscape(detail))});
