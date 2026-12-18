@@ -1209,13 +1209,8 @@ void RendererVulkan::SwapBuffers() {
 
 void RendererVulkan::LimitFramesAheadOfGpu() {
     if (previous_game_frame_tick != 0) {
-        const auto wait_begin = std::chrono::steady_clock::now();
-        {
-            PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitGpuPrevFrame};
-            scheduler.Wait(previous_game_frame_tick);
-        }
-        ReportLongWait("emulation thread waiting for the GPU (previous frame)",
-                       std::chrono::steady_clock::now() - wait_begin);
+        PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitGpuPrevFrame};
+        scheduler.Wait(previous_game_frame_tick);
     }
     previous_game_frame_tick = scheduler.CurrentTick() - 1;
 }

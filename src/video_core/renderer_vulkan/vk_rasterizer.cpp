@@ -145,13 +145,10 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
 RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
-    const auto drain_begin = std::chrono::steady_clock::now();
     {
         PerfDiag::ScopedMetric diag_wait{PerfDiag::Metric::WaitWorker};
         scheduler.WaitWorker();
     }
-    ReportLongWait("emulation thread waiting for the scheduler worker to drain the frame",
-                   std::chrono::steady_clock::now() - drain_begin);
     res_cache.TickFrame();
 }
 

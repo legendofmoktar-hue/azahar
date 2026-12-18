@@ -195,17 +195,22 @@ Capture Record(const std::function<void()>& body) {
 
 } // namespace
 
-TEST_CASE("PerfDiag: disabled mode records nothing and keeps frame ids advancing",
+TEST_CASE("PerfDiag: disabled mode records nothing and does no frame bookkeeping",
           "[common][perfdiag]") {
     REQUIRE_FALSE(Recording());
     const u64 before = CurrentFrame();
     {
         ScopedMetric m{Metric::TexDecode};
         Count(Counter::TexUploads, 5);
+        CountStartup(StartupCounter::DiskCachePipelinesQueued);
+        JitTranslatorCalled();
+        TaskSetKind(TaskKind::Pipeline);
         RecordWait(WaitCategory::WaitWorker, before, 0, 5'000'000);
     }
     OnFrameBoundary();
-    REQUIRE(CurrentFrame() == before + 1);
+    OnCacheLoadBegin();
+    OnCacheLoadEnd();
+    REQUIRE(CurrentFrame() == before); // untouched while not recording
     // Nothing was stored: a recording started now sees none of it.
     const Capture c = Record([] {});
     REQUIRE(c.events.empty());
@@ -448,7 +453,7 @@ Capture MakeSyntheticCapture() {
     s.thermal_zone_max_mc = -1;
     c.samples.push_back(s);
     c.thread_names = {{11, "EmuThread"}, {12, "Pipeline workers"}};
-    c.pools_at_stop = {{"Pipeline workers", 2, 5, 5, 5}, {"Shader workers", 2, 0, 0, 0}};
+    c.pools_at_stop = {{"Pipeline workers", 3, 3, 5, 5}, {"Shader workers", 2, 2, 0, 0}};
     c.calibration_ns = {30, 2, 5};
     return c;
 }
@@ -517,6 +522,16 @@ TEST_CASE("PerfDiag: reports are valid text, CSV and JSON", "[common][perfdiag]"
 
     const std::string json = RenderSummaryJson(c, a);
     REQUIRE(JsonChecker{json}.Valid());
+    // Session identity and requested/actual worker counts agree in all three formats.
+    const std::string id =
+        std::to_string(c.wall_start_epoch_s) + "-" + std::to_string(c.start_ns / 1000000);
+    REQUIRE(text.find("session id: " + id) != std::string::npos);
+    REQUIRE(csv.find("id=" + id) != std::string::npos);
+    REQUIRE(json.find("\"id\": \"" + id + "\"") != std::string::npos);
+    REQUIRE(text.find("Pipeline workers requested=3 actual=3") != std::string::npos);
+    REQUIRE(csv.find("Pipeline workers requested=3 actual=3") != std::string::npos);
+    REQUIRE(json.find("Pipeline workers requested=3 actual=3") != std::string::npos);
+    REQUIRE(json.find("\"workers_requested\": 3") != std::string::npos);
     REQUIRE(json.find("\"Test \\\"phone\\\"\"") != std::string::npos); // escaping
     REQUIRE(json.find("line\\nbreak,comma") != std::string::npos);
 
@@ -532,4 +547,20 @@ TEST_CASE("PerfDiag: reports are valid text, CSV and JSON", "[common][perfdiag]"
     const Analysis ea = Analyze(empty);
     REQUIRE(JsonChecker{RenderSummaryJson(empty, ea)}.Valid());
     REQUIRE_FALSE(RenderTextReport(empty, ea).empty());
+}
+
+TEST_CASE("PerfDiag: buffers are released after a recording and a second one works",
+          "[common][perfdiag]") {
+    for (int round = 0; round < 2; ++round) {
+        const Capture c = Record([] {
+            RecordWait(WaitCategory::WaitWorker, CurrentFrame(), 0, 3'000'000);
+            OnFrameBoundary();
+        });
+        REQUIRE(c.events.size() == 1);
+        REQUIRE(c.frames.size() == 1);
+        REQUIRE_FALSE(Recording());
+    }
+    // After Stop, producers are inert and cannot touch the released buffers.
+    RecordWait(WaitCategory::WaitWorker, 1, 0, 3'000'000);
+    OnFrameBoundary();
 }

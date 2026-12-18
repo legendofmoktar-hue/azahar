@@ -122,6 +122,7 @@ enum class WaitCategory : u16 {
     PipelineQueued,    ///< scheduler worker waited; the pipeline task had not started yet
     PipelineBuilding,  ///< scheduler worker waited; the pipeline task was running
     PipelineCacheLoad, ///< like the two above but the task came from startup cache loading
+    PipelineUnknown,   ///< waited for a pipeline queued before the recording began
     Count,
 };
 const char* WaitCategoryName(WaitCategory c) noexcept;
@@ -203,10 +204,10 @@ struct SystemSample {
 
 struct PoolCounters {
     std::string name;
-    u32 workers{};
-    u64 submitted{};
-    u64 started{};
-    u64 completed{};
+    u32 requested{}; ///< worker count asked for at construction
+    u32 actual{};    ///< threads really running (NumWorkers())
+    u64 scheduled{}; ///< tasks ever queued (since the pool was created)
+    u64 done{};      ///< tasks ever finished; pending = scheduled - done
 };
 
 using KeyValue = std::pair<std::string, std::string>;
@@ -222,6 +223,7 @@ struct Capture {
     SessionInfo info;
     u64 start_ns{};
     u64 stop_ns{};
+    u64 wall_start_epoch_s{}; ///< wall clock at Start(); with start_ns it forms the session id
     u64 first_frame_id{};
     std::vector<FrameRecord> frames;
     std::vector<Event> events; ///< sorted by t_ns
@@ -269,7 +271,13 @@ inline void Count(Counter c, u64 n = 1) noexcept {
     }
 }
 
-void CountStartup(StartupCounter c, u64 n = 1) noexcept;
+void CountStartupSlow(StartupCounter c, u64 n) noexcept;
+/// Loader/worker level counters; like every other counter they only exist while recording.
+inline void CountStartup(StartupCounter c, u64 n = 1) noexcept {
+    if (Recording()) {
+        CountStartupSlow(c, n);
+    }
+}
 
 /// Adds an interval to the current frame's totals and, for waits of at least
 /// WAIT_EVENT_THRESHOLD_NS, emits a Wait event. `frame` attributes the interval to the frame
@@ -339,7 +347,13 @@ void TaskAddCreate(u64 ns) noexcept;
 void TaskMarkFailed() noexcept;
 
 // --- JIT translator burst tracking (single caller thread per core, see implementation) --------
-void JitTranslatorCalled() noexcept;
+void JitTranslatorCalledSlow() noexcept;
+/// Inline guard: one relaxed load when not recording.
+inline void JitTranslatorCalled() noexcept {
+    if (Recording()) {
+        JitTranslatorCalledSlow();
+    }
+}
 
 // --- frames ----------------------------------------------------------------------------------
 /// Marks the end of the current emulated frame and the start of the next. Emulation thread only.
@@ -348,11 +362,6 @@ void OnFrameBoundary() noexcept;
 // --- cache loading ---------------------------------------------------------------------------
 void OnCacheLoadBegin() noexcept;
 void OnCacheLoadEnd() noexcept;
-
-/// Diagnostic worker-count preset (1, 2 or 4 workers per pool; 0 = not set). Read when the pipeline
-/// cache is created, so it only takes effect for the next game start, never during gameplay.
-void SetWorkerOverride(u32 workers_per_pool) noexcept;
-u32 GetWorkerOverride() noexcept;
 
 // ---------------------------------------------------------------------------------------------
 // Control API (UI / JNI thread)
@@ -406,7 +415,8 @@ struct FrameStats {
 
 struct PoolReport {
     std::string name;
-    u32 workers{};
+    u32 workers{};   ///< actual threads (NumWorkers())
+    u32 requested{}; ///< requested at construction
     u64 tasks_seen{};
     u64 failed{};
     u64 startup_tasks{};

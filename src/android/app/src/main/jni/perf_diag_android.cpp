@@ -19,6 +19,7 @@
 #include "core/loader/loader.h"
 #include "jni/perf_diag_android.h"
 #include "jni/performance_hint.h"
+#include "video_core/renderer_vulkan/vk_worker_config.h"
 
 namespace PerfDiagAndroid {
 
@@ -110,9 +111,10 @@ PerfDiag::SessionInfo BuildInfo() {
     s.emplace_back("shader_jit_enabled", fmt::format("{}", v.use_shader_jit.GetValue()));
     s.emplace_back("new_3ds", Effective(v.is_new_3ds, "true"));
     s.emplace_back("custom_textures", Effective(v.custom_textures, "false"));
-    s.emplace_back(
-        "diagnostic_worker_preset_per_pool",
-        fmt::format("{} (0 = not set, default 2 is used)", PerfDiag::GetWorkerOverride()));
+    s.emplace_back("worker_config_requested_next_start",
+                   fmt::format("pipeline={} shader={} (applies at the next game start; the "
+                               "running pools are in the pool counters: requested/actual)",
+                               Vulkan::WorkerConfig::Pipeline(), Vulkan::WorkerConfig::Shader()));
     s.emplace_back("adpf", PerformanceHintSession::DiagnosticStatus() +
                                "; target ratio 0.5 x frame time (source constant)");
 

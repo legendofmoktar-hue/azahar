@@ -18,40 +18,10 @@
 
 namespace Vulkan {
 
-/// Diagnostics are only collected on Android. Elsewhere the wrappers below forward directly.
-#ifdef __ANDROID__
+/// Kept for tests/documentation: the wrappers below are compiled on every platform. They only do
+/// extra work while a diagnostic recording is active (PerfDiag::Recording()); otherwise every call
+/// forwards directly to the unchanged Common::ThreadWorker implementation.
 inline constexpr bool WORKER_DIAGNOSTICS_ENABLED = true;
-#else
-inline constexpr bool WORKER_DIAGNOSTICS_ENABLED = false;
-#endif
-
-/// Logs one line when a single blocking wait took 500 ms or more, naming where it happened.
-/// At most one line per 2 s is written, the number of waits skipped meanwhile is reported in the
-/// next line. Costs two clock reads per call site and nothing else for short waits. Android only.
-inline void ReportLongWait(std::string_view where, std::chrono::steady_clock::duration waited) {
-    if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
-        using namespace std::chrono_literals;
-        if (waited < 500ms) {
-            return;
-        }
-        static std::atomic<s64> last_log_ns{std::numeric_limits<s64>::min()};
-        static std::atomic<u32> suppressed{0};
-        const s64 now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                               std::chrono::steady_clock::now().time_since_epoch())
-                               .count();
-        s64 last = last_log_ns.load(std::memory_order_relaxed);
-        const bool within_window =
-            last != std::numeric_limits<s64>::min() && now_ns - last < 2'000'000'000;
-        if (within_window ||
-            !last_log_ns.compare_exchange_strong(last, now_ns, std::memory_order_relaxed)) {
-            suppressed.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        LOG_WARNING(Render_Vulkan, "LONG_WAIT {}: {} ms ({} other long waits not logged)", where,
-                    std::chrono::duration_cast<std::chrono::milliseconds>(waited).count(),
-                    suppressed.exchange(0, std::memory_order_relaxed));
-    }
-}
 
 /// Lock-free counters for one worker pool. All counters are monotonic unsigned 64-bit values
 /// (nanosecond totals would take centuries to wrap), updated with relaxed atomics only.
@@ -185,135 +155,139 @@ struct WorkerStatsHolder {
 };
 } // namespace detail
 
-/// Common::ThreadWorker that also records WorkerPoolStats. Only QueueWork() is wrapped; the
-/// queueing, wake-up and shutdown behaviour is the unchanged base implementation.
+/// Common::ThreadWorker that records WorkerPoolStats and PerfDiag task events, but only for tasks
+/// submitted while a diagnostic recording is active. When not recording, QueueWork() and the wait
+/// helpers are the plain base behaviour: no clock reads, counters, events, logging or allocation.
 class MeasuredThreadWorker : private detail::WorkerStatsHolder, public Common::ThreadWorker {
 public:
-    /// A summary is logged every this many completed tasks / waits (never per task).
+    /// A summary is logged every this many completed tasks / waits while recording.
     static constexpr u64 LOG_INTERVAL = 128;
     static constexpr u64 WAIT_LOG_INTERVAL = 64;
 
     MeasuredThreadWorker(std::size_t num_workers, std::string_view name,
                          PerfDiag::Pool pool_ = PerfDiag::Pool::Pipeline)
         : detail::WorkerStatsHolder{name}, Common::ThreadWorker{num_workers, name}, pool{pool_},
-          worker_count{num_workers} {}
+          requested_workers{num_workers} {}
 
-    /// Queues a task. Returns the diagnostic task id (0 when diagnostics are compiled out) so that
-    /// the owner of the work can later tell which task a waiter is waiting for.
+    /// Queues a task. Returns the diagnostic task id, or 0 when not recording.
     template <class F>
     u64 QueueWork(F&& work) {
-        if constexpr (!WORKER_DIAGNOSTICS_ENABLED) {
+        if (!PerfDiag::Recording()) {
             Common::ThreadWorker::QueueWork(std::forward<F>(work));
             return 0;
-        } else {
-            // The originating frame and phase are captured here, on the submitting thread, and
-            // travel with the task so that its completion is never attributed to whichever frame
-            // happens to be running when it finishes.
-            const PerfDiag::TaskOrigin origin = PerfDiag::BeginSubmit(pool);
-            stats.OnSubmit();
-            Common::ThreadWorker::QueueWork(
-                [this, origin, submit_time = WorkerPoolStats::Clock::now(),
-                 task = std::decay_t<F>(std::forward<F>(work))]() mutable {
-                    const auto begin = WorkerPoolStats::Clock::now();
-                    const u64 begin_ns = PerfDiag::NowNs();
-                    stats.OnStart(begin - submit_time);
-                    PerfDiag::TaskStarted(origin, begin_ns);
-                    task();
-                    const u64 end_ns = PerfDiag::NowNs();
-                    const u64 done = stats.OnFinish(WorkerPoolStats::Clock::now() - begin);
-                    PerfDiag::TaskFinished(origin, begin_ns, end_ns);
-                    if (done % LOG_INTERVAL == 0) {
-                        LogSummary();
-                    }
-                });
-            return origin.task_id;
         }
+        // The originating frame and phase are captured here, on the submitting thread, and
+        // travel with the task so that its completion is never attributed to whichever frame
+        // happens to be running when it finishes.
+        const PerfDiag::TaskOrigin origin = PerfDiag::BeginSubmit(pool);
+        stats.OnSubmit();
+        Common::ThreadWorker::QueueWork([this, origin, submit_time = WorkerPoolStats::Clock::now(),
+                                         task = std::decay_t<F>(std::forward<F>(work))]() mutable {
+            const auto begin = WorkerPoolStats::Clock::now();
+            const u64 begin_ns = PerfDiag::NowNs();
+            stats.OnStart(begin - submit_time);
+            PerfDiag::TaskStarted(origin, begin_ns);
+            task();
+            const u64 end_ns = PerfDiag::NowNs();
+            const u64 done = stats.OnFinish(WorkerPoolStats::Clock::now() - begin);
+            PerfDiag::TaskFinished(origin, begin_ns, end_ns);
+            if (done % LOG_INTERVAL == 0) {
+                LogSummary();
+            }
+        });
+        return origin.task_id;
     }
 
-    /// Waits for a pipeline built by this pool, recording the time only if it had to block.
-    /// `frame` is the frame that originated the draw (captured on the emulation thread).
+    /// Waits for a pipeline built by this pool, timing it only if it had to block while
+    /// recording. `frame` is the frame that originated the draw (captured on the emulation
+    /// thread).
     template <class Handle>
     void WaitPipelineDone(Handle& handle, u64 frame = 0) {
         if (handle.IsDone()) {
             return;
         }
-        if constexpr (!WORKER_DIAGNOSTICS_ENABLED) {
+        if (!PerfDiag::Recording()) {
             handle.WaitDone();
-        } else {
-            // State is sampled before blocking: "queued" means no worker had picked the task up.
-            const bool running = handle.DiagBuildRunning();
-            const bool startup = handle.DiagBuildStartup();
-            const u64 task = handle.DiagBuildTask();
-            const auto begin = WorkerPoolStats::Clock::now();
-            handle.WaitDone();
-            const auto waited = WorkerPoolStats::Clock::now() - begin;
-            ReportLongWait("pipeline_build (scheduler worker waiting for a pipeline)", waited);
-            PerfDiag::RecordWait(
-                startup ? PerfDiag::WaitCategory::PipelineCacheLoad
-                        : (running ? PerfDiag::WaitCategory::PipelineBuilding
-                                   : PerfDiag::WaitCategory::PipelineQueued),
-                frame, task,
-                static_cast<u64>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
-            if (stats.OnWait(waited) % WAIT_LOG_INTERVAL == 0) {
-                LogSummary();
-            }
+            return;
+        }
+        // State is sampled before blocking: "queued" means no worker had picked the task up.
+        const bool running = handle.DiagBuildRunning();
+        const bool startup = handle.DiagBuildStartup();
+        const u64 task = handle.DiagBuildTask();
+        const auto begin = WorkerPoolStats::Clock::now();
+        handle.WaitDone();
+        const auto waited = WorkerPoolStats::Clock::now() - begin;
+        // task == 0: the pipeline was queued before the recording started, so its state and
+        // originating task are unknown (never guessed).
+        PerfDiag::WaitCategory category = PerfDiag::WaitCategory::PipelineUnknown;
+        if (task != 0) {
+            category = startup ? PerfDiag::WaitCategory::PipelineCacheLoad
+                               : (running ? PerfDiag::WaitCategory::PipelineBuilding
+                                          : PerfDiag::WaitCategory::PipelineQueued);
+        }
+        PerfDiag::RecordWait(
+            category, frame, task,
+            static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
+        if (stats.OnWait(waited) % WAIT_LOG_INTERVAL == 0) {
+            LogSummary();
         }
     }
 
     /// Waits (from a task of this pool) for a shader compiled by another pool.
     template <class Handle>
     void WaitShaderDone(Handle& handle) {
-        if constexpr (!WORKER_DIAGNOSTICS_ENABLED) {
-            handle.WaitDone();
-        } else {
-            if (handle.IsDone()) {
-                return;
-            }
-            const auto begin = WorkerPoolStats::Clock::now();
-            handle.WaitDone();
-            const auto waited = WorkerPoolStats::Clock::now() - begin;
-            stats.OnShaderWait(waited);
-            PerfDiag::TaskAddShaderWait(static_cast<u64>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
+        if (handle.IsDone()) {
+            return;
         }
+        if (!PerfDiag::Recording()) {
+            handle.WaitDone();
+            return;
+        }
+        const auto begin = WorkerPoolStats::Clock::now();
+        handle.WaitDone();
+        const auto waited = WorkerPoolStats::Clock::now() - begin;
+        stats.OnShaderWait(waited);
+        PerfDiag::TaskAddShaderWait(
+            static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
     }
 
-    std::size_t WorkerCount() const noexcept {
-        return worker_count;
+    /// Worker count asked for when the pool was constructed. The actual number of threads is
+    /// NumWorkers() of the base class.
+    std::size_t RequestedWorkers() const noexcept {
+        return requested_workers;
     }
 
     WorkerPoolStats::Snapshot GetStats() const noexcept {
         return stats.Get();
     }
 
+    /// Cheap snapshot for the report: uses the counters the base worker keeps anyway.
     PerfDiag::PoolCounters GetPoolCounters() const {
-        const auto s = stats.Get();
-        return {std::string{label}, static_cast<u32>(worker_count), s.submitted, s.started,
-                s.completed};
+        return {std::string{label}, static_cast<u32>(requested_workers),
+                static_cast<u32>(NumWorkers()), WorkScheduled(), WorkDone()};
     }
 
-    /// Logs a compact one-line summary. Must not be called with any queue lock held.
+    /// Logs a compact one-line summary of the tasks recorded so far (nothing if none).
     void LogSummary() const {
-        if constexpr (WORKER_DIAGNOSTICS_ENABLED) {
-            const auto s = stats.Get();
-            const u64 avg_us = s.completed ? s.total_exec_ns / s.completed / 1000 : 0;
-            const u64 queue_avg_us = s.started ? s.total_queue_ns / s.started / 1000 : 0;
-            LOG_INFO(Render_Vulkan,
-                     "WORKER_DIAG {}: submitted={} completed={} pending={} max_pending={} "
-                     "queue_avg={}us queue_max={}us exec_avg={}us exec_max={}us waits={} "
-                     "wait_total={}us wait_max={}us "
-                     "shader_waits={} shader_wait_total={}us",
-                     label, s.submitted, s.completed, s.Pending(), s.max_pending, queue_avg_us,
-                     s.max_queue_ns / 1000, avg_us, s.max_exec_ns / 1000, s.waits,
-                     s.total_wait_ns / 1000, s.max_wait_ns / 1000, s.shader_waits,
-                     s.total_shader_wait_ns / 1000);
+        const auto s = stats.Get();
+        if (s.submitted == 0 && s.waits == 0) {
+            return;
         }
+        const u64 avg_us = s.completed ? s.total_exec_ns / s.completed / 1000 : 0;
+        const u64 queue_avg_us = s.started ? s.total_queue_ns / s.started / 1000 : 0;
+        LOG_INFO(Render_Vulkan,
+                 "WORKER_DIAG {}: submitted={} completed={} pending={} max_pending={} "
+                 "queue_avg={}us queue_max={}us exec_avg={}us exec_max={}us waits={} "
+                 "wait_total={}us wait_max={}us shader_waits={} shader_wait_total={}us",
+                 label, s.submitted, s.completed, s.Pending(), s.max_pending, queue_avg_us,
+                 s.max_queue_ns / 1000, avg_us, s.max_exec_ns / 1000, s.waits,
+                 s.total_wait_ns / 1000, s.max_wait_ns / 1000, s.shader_waits,
+                 s.total_shader_wait_ns / 1000);
     }
 
 private:
     PerfDiag::Pool pool;
-    std::size_t worker_count;
+    std::size_t requested_workers;
 };
 
 } // namespace Vulkan

@@ -15,6 +15,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.NumberPicker
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -30,9 +34,14 @@ import org.citra.citra_emu.R
  */
 object PerfDiagController {
     private const val PREFS = "perf_diag"
-    private const val KEY_WORKERS = "workers_per_pool"
+    private const val KEY_PIPELINE_WORKERS = "pipeline_workers"
+    private const val KEY_SHADER_WORKERS = "shader_workers"
+    const val MIN_WORKERS = 1
+    const val MAX_WORKERS = 10
+    const val DEFAULT_WORKERS = 2
     private const val THERMAL_INTERVAL_MS = 2000L
     private const val POLL_INTERVAL_MS = 500L
+    private const val PADDING_PX = 48
 
     private val FILES = listOf(
         "Azahar_Performance_Report.txt" to "text/plain",
@@ -54,9 +63,18 @@ object PerfDiagController {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Worker preset chosen for the next game start: 0 = default (2+2), or 1, 2, 4. */
-    fun applyStoredWorkerPreset(context: Context) {
-        NativeLibrary.perfDiagSetWorkerPreset(prefs(context).getInt(KEY_WORKERS, 0))
+    private fun validWorkers(value: Int): Int =
+        if (value in MIN_WORKERS..MAX_WORKERS) value else DEFAULT_WORKERS
+
+    fun pipelineWorkers(context: Context): Int =
+        validWorkers(prefs(context).getInt(KEY_PIPELINE_WORKERS, DEFAULT_WORKERS))
+
+    fun shaderWorkers(context: Context): Int =
+        validWorkers(prefs(context).getInt(KEY_SHADER_WORKERS, DEFAULT_WORKERS))
+
+    /** Pushes the stored (validated) worker counts to native code; read at the next game start. */
+    fun applyStoredWorkerCounts(context: Context) {
+        NativeLibrary.perfDiagSetWorkerCounts(pipelineWorkers(context), shaderWorkers(context))
     }
 
     private fun pushThermal(context: Context) {
@@ -95,7 +113,7 @@ object PerfDiagController {
             }
 
             else -> {
-                val label = workerPresetLabel(activity)
+                val label = "${pipelineWorkers(activity)} + ${shaderWorkers(activity)}"
                 builder.setMessage(activity.getString(R.string.perf_diag_idle_message, label))
                 builder.setPositiveButton(R.string.perf_diag_start) { _, _ -> start(activity) }
                 builder.setNeutralButton(R.string.perf_diag_worker_preset) { _, _ ->
@@ -107,27 +125,46 @@ object PerfDiagController {
         builder.show()
     }
 
-    private fun workerPresetLabel(context: Context): String =
-        when (val v = prefs(context).getInt(KEY_WORKERS, 0)) {
-            1, 2, 4 -> "$v+$v"
-            else -> "default (2+2)"
+    private fun chooseWorkers(activity: AppCompatActivity) {
+        fun picker(current: Int) = NumberPicker(activity).apply {
+            minValue = MIN_WORKERS
+            maxValue = MAX_WORKERS
+            value = current
+            wrapSelectorWheel = false
         }
 
-    private fun chooseWorkers(activity: AppCompatActivity) {
-        val values = intArrayOf(0, 1, 2, 4)
-        val labels = arrayOf("Default (2+2)", "1 + 1", "2 + 2", "4 + 4")
-        val current = values.indexOf(prefs(activity).getInt(KEY_WORKERS, 0)).coerceAtLeast(0)
+        fun column(label: Int, picker: NumberPicker) = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(TextView(activity).apply { setText(label) })
+            addView(picker)
+        }
+
+        val pipeline = picker(pipelineWorkers(activity))
+        val shader = picker(shaderWorkers(activity))
+        val layout = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(PADDING_PX, PADDING_PX, PADDING_PX, PADDING_PX)
+            addView(column(R.string.perf_diag_pipeline_workers, pipeline))
+            addView(column(R.string.perf_diag_shader_workers, shader))
+        }
         MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.perf_diag_worker_preset)
-            .setSingleChoiceItems(labels, current) { dialog, which ->
-                prefs(activity).edit().putInt(KEY_WORKERS, values[which]).apply()
-                NativeLibrary.perfDiagSetWorkerPreset(values[which])
-                Toast.makeText(
-                    activity,
-                    R.string.perf_diag_worker_preset_applied,
-                    Toast.LENGTH_LONG
-                ).show()
-                dialog.dismiss()
+            .setMessage(R.string.perf_diag_worker_preset_applied)
+            .setView(layout)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val p = pipeline.value
+                val s = shader.value
+                if (NativeLibrary.perfDiagSetWorkerCounts(p, s)) {
+                    prefs(activity).edit()
+                        .putInt(KEY_PIPELINE_WORKERS, p)
+                        .putInt(KEY_SHADER_WORKERS, s)
+                        .apply()
+                } else {
+                    Toast.makeText(activity, R.string.perf_diag_start_failed, Toast.LENGTH_LONG)
+                        .show()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()

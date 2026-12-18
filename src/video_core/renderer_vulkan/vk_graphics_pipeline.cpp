@@ -192,12 +192,18 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
     }
 
     // Fallback to (a)synchronous compilation
-    diag_startup = PerfDiag::CurrentPhase() == PerfDiag::Phase::Startup;
-    diag_state.store(1, std::memory_order_relaxed);
-    if (diag_startup) {
-        PerfDiag::CountStartup(PerfDiag::StartupCounter::DiskCachePipelinesQueued);
+    if (PerfDiag::Recording()) {
+        diag_startup = PerfDiag::CurrentPhase() == PerfDiag::Phase::Startup;
+        diag_state.store(1, std::memory_order_relaxed);
+        if (diag_startup) {
+            PerfDiag::CountStartup(PerfDiag::StartupCounter::DiskCachePipelinesQueued);
+        }
+        // QueueWork returns the diagnostic task id (0 when not recording / unknown).
+        diag_task_id.store(worker->QueueWork([this] { Build(); }), std::memory_order_relaxed);
+    } else {
+        diag_task_id.store(0, std::memory_order_relaxed);
+        worker->QueueWork([this] { Build(); });
     }
-    diag_task_id.store(worker->QueueWork([this] { Build(); }), std::memory_order_relaxed);
     is_pending = true;
     return wait_built;
 }
@@ -205,7 +211,8 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
 bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
     PerfDiag::TaskSetKind(PerfDiag::TaskKind::Pipeline);
-    if (!fail_on_compile_required) {
+    const bool diag = PerfDiag::Recording();
+    if (diag && !fail_on_compile_required) {
         diag_state.store(2, std::memory_order_relaxed);
     }
 
@@ -376,9 +383,11 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
     }
 
-    const u64 create_begin = PerfDiag::NowNs();
+    const u64 create_begin = diag ? PerfDiag::NowNs() : 0;
     auto result = instance.GetDevice().createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
-    PerfDiag::TaskAddCreate(PerfDiag::NowNs() - create_begin);
+    if (diag) {
+        PerfDiag::TaskAddCreate(PerfDiag::NowNs() - create_begin);
+    }
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
     } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
@@ -387,7 +396,9 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         UNREACHABLE_MSG("Graphics pipeline creation failed!");
     }
 
-    diag_state.store(3, std::memory_order_relaxed);
+    if (diag) {
+        diag_state.store(3, std::memory_order_relaxed);
+    }
     MarkDone();
     return true;
 }

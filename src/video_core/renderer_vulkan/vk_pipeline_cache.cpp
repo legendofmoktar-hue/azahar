@@ -11,6 +11,7 @@
 #include "common/perf_diag.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/thread.h"
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "video_core/pica/shader_setup.h"
@@ -21,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_worker_config.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
 #include "video_core/shader/generator/spv_fs_shader_gen.h"
@@ -33,22 +35,21 @@ MICROPROFILE_DEFINE(Vulkan_Bind, "Vulkan", "Pipeline Bind", MP_RGB(192, 32, 32))
 namespace Vulkan {
 
 namespace {
+// Default worker counts of the two independent pools. On Android (this fork targets the Xiaomi
+// Redmi 12 4G, 8 CPU cores) the values come from Vulkan::WorkerConfig (default 2 + 2, 1..10 each,
+// chosen by the user before the game starts) instead of hardware_concurrency() / 2 per pool, which
+// would give 4 + 4 background threads competing with the emulation and render threads.
+std::size_t GetPipelineWorkerCount() {
 #ifdef __ANDROID__
-// This fork targets the Xiaomi Redmi 12 4G (8 CPU cores). The pipeline and shader pools are
-// independent, so the generic hardware_concurrency() / 2 value gives 4 + 4 = 8 background threads,
-// which compete with the emulation and render threads. Use 2 threads per pool instead.
-constexpr std::size_t ANDROID_WORKERS_PER_POOL = 2;
+    return WorkerConfig::Pipeline();
+#else
+    return std::max(std::thread::hardware_concurrency(), 2U) / 2;
 #endif
+}
 
-std::size_t GetWorkersPerPool() {
+std::size_t GetShaderWorkerCount() {
 #ifdef __ANDROID__
-    // Diagnostic preset chosen by the user before starting the game (1, 2 or 4). Not changed
-    // while a game is running, and the default stays ANDROID_WORKERS_PER_POOL.
-    const u32 override_workers = PerfDiag::GetWorkerOverride();
-    if (override_workers == 1 || override_workers == 2 || override_workers == 4) {
-        return override_workers;
-    }
-    return ANDROID_WORKERS_PER_POOL;
+    return WorkerConfig::Shader();
 #else
     return std::max(std::thread::hardware_concurrency(), 2U) / 2;
 #endif
@@ -109,9 +110,10 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 2> UTILITY_BINDINGS = {{
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      update_queue{update_queue_}, num_worker_threads{GetWorkersPerPool()},
-      pipeline_workers{num_worker_threads, "Pipeline workers", PerfDiag::Pool::Pipeline},
-      shader_workers{num_worker_threads, "Shader workers", PerfDiag::Pool::Shader},
+      update_queue{update_queue_}, pipeline_worker_count{GetPipelineWorkerCount()},
+      shader_worker_count{GetShaderWorkerCount()},
+      pipeline_workers{pipeline_worker_count, "Pipeline workers", PerfDiag::Pool::Pipeline},
+      shader_workers{shader_worker_count, "Shader workers", PerfDiag::Pool::Shader},
       descriptor_heaps{
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), BUFFER_BINDINGS, 32},
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), TEXTURE_BINDINGS<1>},
@@ -177,6 +179,9 @@ PipelineCache::~PipelineCache() {
     PerfDiag::ClearPoolProvider();
     pipeline_workers.WaitForRequests();
     shader_workers.WaitForRequests();
+    // The load-flag threads only wait for the (now finished) pipeline backlog; join them here,
+    // before the workers they refer to are destroyed.
+    flag_clear_threads.clear();
     pipeline_workers.LogSummary();
     shader_workers.LogSummary();
     SaveDriverPipelineDiskCache();
@@ -261,10 +266,15 @@ bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
 }
 
 void PipelineCache::QueueClearCacheLoadFlag(u64 title_id) {
-    pipeline_workers.QueueWork([path = GetLoadFlagPath(title_id), disk_cache = curr_disk_cache] {
-        disk_cache->WaitLoadCachedPipelines();
-        FileUtil::Delete(path);
-    });
+    // Waiting for the cached-pipeline backlog must not occupy one of the pipeline pool threads
+    // (they would otherwise have one thread less while the backlog drains), so it runs on its own
+    // short-lived thread. The destructor joins it after the pools have drained.
+    flag_clear_threads.emplace_back(
+        [path = GetLoadFlagPath(title_id), disk_cache = curr_disk_cache] {
+            Common::SetCurrentThreadName("ClearLoadFlag");
+            disk_cache->WaitLoadCachedPipelines();
+            FileUtil::Delete(path);
+        });
 }
 
 std::string PipelineCache::GetLoadFlagPath(u64 title_id) const {

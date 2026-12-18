@@ -208,7 +208,12 @@ object NativeLibrary {
     external fun perfDiagStopAndExport(directory: String): Boolean
     external fun perfDiagStatus(): String
     external fun perfDiagReportThermal(thermalStatus: Int, batteryTempC10: Int)
-    external fun perfDiagSetWorkerPreset(workersPerPool: Int)
+
+    /**
+     * Requested pipeline and shader worker counts (1..10 each). Returns false, leaving the
+     * current values unchanged, if either is out of range. Applied at the next game start.
+     */
+    external fun perfDiagSetWorkerCounts(pipelineWorkers: Int, shaderWorkers: Int): Boolean
 
     /**
      * Returns the title ID of the currently running title, or 0 on failure.

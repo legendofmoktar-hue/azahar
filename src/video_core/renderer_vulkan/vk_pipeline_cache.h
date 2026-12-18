@@ -5,7 +5,9 @@
 #pragma once
 
 #include <bitset>
+#include <thread>
 #include <unordered_set>
+#include <vector>
 
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -172,7 +174,9 @@ private:
     std::size_t last_saved_driver_cache_size{};
 #endif
     vk::UniquePipelineLayout pipeline_layout;
-    std::size_t num_worker_threads;
+    // Requested counts; declared before the pools that are built from them.
+    std::size_t pipeline_worker_count;
+    std::size_t shader_worker_count;
     MeasuredThreadWorker pipeline_workers;
     MeasuredThreadWorker shader_workers;
     PipelineInfo current_info{};
@@ -199,6 +203,10 @@ private:
     std::shared_ptr<ShaderDiskCache> curr_disk_cache{};
 
     std::unordered_set<u64> load_flag_titles;
+
+    // Must stay the LAST member: these threads use curr_disk_cache copies and are joined in the
+    // destructor (and, as a safety net, before every other member is destroyed).
+    std::vector<std::jthread> flag_clear_threads;
 };
 
 } // namespace Vulkan

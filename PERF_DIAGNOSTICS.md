@@ -11,9 +11,20 @@ performance fix, no change to scheduling, synchronization, rendering or worker c
    thread (a few seconds), then copied to the **Downloads** folder as
    `Azahar_Performance_Report.txt`, `Azahar_Performance_Events.csv`, `Azahar_Performance_Summary.json`.
    If a file with the same name exists Android adds a number to the new name.
-4. Worker comparison: before starting the game choose **Worker preset** (1+1, 2+2, 4+4) in the same
-   dialog. It is read when the game starts (never changed during gameplay). Default stays 2+2.
-   Record one session per preset with the same scene and compare the "WORKER POOLS" sections.
+4. Worker configuration: the same dialog has **Worker threads** with two independent pickers,
+   pipeline workers and shader workers, 1 to 10 each (default 2 + 2). The values are saved, validated
+   in Kotlin and again natively (invalid values are rejected and leave the current ones unchanged),
+   and are read when the next game/PipelineCache is created. Running pools are never resized.
+   The report shows `requested` and `actual` (the real thread count, `NumWorkers()`) for each pool.
+   Record one session per configuration with the same scene and compare the "WORKER POOLS" sections.
+
+Diagnostics are OFF unless a recording is active: when not recording, worker tasks and waits take
+the original code path (one relaxed atomic load, no clock reads, counters, events, logging or
+allocation), frame ids are not advanced, and the event/frame buffers are not allocated (they are
+allocated at Start and freed after Stop). Counters, including cache-load/startup counters, only
+cover work that happens while recording; loading that finished before the recording started is
+reported as unavailable. Tasks queued before the recording began have unknown originating frame
+(category `sched_worker_wait_pipeline_queued_before_recording`).
 
 ## What is measured
 

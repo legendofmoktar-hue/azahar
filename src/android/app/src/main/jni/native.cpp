@@ -76,6 +76,7 @@
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
+#include "video_core/renderer_vulkan/vk_worker_config.h"
 
 namespace {
 
@@ -1393,9 +1394,16 @@ void JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagReportThermal(
     PerfDiag::ReportThermal(thermal_status, battery_temp_c10);
 }
 
-void JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagSetWorkerPreset(
-    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj, jint workers_per_pool) {
-    PerfDiag::SetWorkerOverride(workers_per_pool > 0 ? static_cast<u32>(workers_per_pool) : 0);
+jboolean JNICALL Java_org_citra_citra_1emu_NativeLibrary_perfDiagSetWorkerCounts(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject obj, jint pipeline_workers,
+    jint shader_workers) {
+    if (pipeline_workers < 0 || shader_workers < 0) {
+        return JNI_FALSE;
+    }
+    return Vulkan::WorkerConfig::Set(static_cast<u32>(pipeline_workers),
+                                     static_cast<u32>(shader_workers))
+               ? JNI_TRUE
+               : JNI_FALSE;
 }
 
 } // extern "C"

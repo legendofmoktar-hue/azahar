@@ -227,7 +227,8 @@ PoolReport ComputePool(const Capture& c, bool shader_pool, const std::vector<Tas
     r.name = name;
     for (const auto& p : c.pools_at_stop) {
         if (p.name.find(shader_pool ? "Shader" : "Pipeline") != std::string::npos) {
-            r.workers = p.workers;
+            r.workers = p.actual;
+            r.requested = p.requested;
         }
     }
     std::vector<double> queue_ms, exec_ms;
@@ -449,7 +450,7 @@ Analysis Analyze(const Capture& c) {
         r.unaccounted_ms = std::max(0.0, dur - accounted);
         // Pipeline chain: time the scheduler worker spent waiting for pipeline tasks that overlaps
         // this frame.
-        double chain_queued = 0, chain_building = 0, chain_cache = 0;
+        double chain_queued = 0, chain_building = 0, chain_cache = 0, chain_unknown = 0;
         for (const Event* w : waits) {
             const u64 dur_ns = w->a;
             const u64 begin = w->t_ns > dur_ns ? w->t_ns - dur_ns : 0;
@@ -460,9 +461,11 @@ Analysis Analyze(const Capture& c) {
                 chain_building += ov;
             } else if (w->b == static_cast<u64>(WaitCategory::PipelineCacheLoad)) {
                 chain_cache += ov;
+            } else if (w->b == static_cast<u64>(WaitCategory::PipelineUnknown)) {
+                chain_unknown += ov;
             }
         }
-        const double chain = chain_queued + chain_building + chain_cache;
+        const double chain = chain_queued + chain_building + chain_cache + chain_unknown;
         const double wait_worker = excess[static_cast<std::size_t>(Metric::WaitWorker)];
         std::string label;
         double ms = 0;
@@ -780,6 +783,19 @@ void AppendKv(std::string& out, const std::vector<KeyValue>& kv, const char* ind
     }
 }
 
+/// Session identity and worker configuration, identical in TXT, CSV and JSON.
+std::string SessionId(const Capture& c) {
+    return fmt::format("{}-{}", c.wall_start_epoch_s, c.start_ns / 1000000);
+}
+
+std::string WorkerConfigText(const Capture& c) {
+    std::string o;
+    for (const auto& p : c.pools_at_stop) {
+        o += fmt::format("{}{} requested={} actual={}", o.empty() ? "" : "; ", p.name, p.requested,
+                         p.actual);
+    }
+    return o.empty() ? "unavailable (no pool registered)" : o;
+}
 } // namespace
 
 std::string RenderTextReport(const Capture& c, const Analysis& a) {
@@ -795,10 +811,11 @@ std::string RenderTextReport(const Capture& c, const Analysis& a) {
     o += "-------------------------------------------------------------------\n";
     AppendKv(o, c.info.settings, "  ");
     o += fmt::format(
-        "\n3. SESSION\n----------\n  recording duration: {:.1f} s\n  frames recorded: {} "
-        "(first frame id {})\n  events recorded: {} (dropped: {}), frames dropped: {}\n\n",
-        a.duration_s, c.frames.size(), c.first_frame_id, c.events.size(), c.dropped_events,
-        c.dropped_frames);
+        "\n3. SESSION\n----------\n  session id: {}\n  recording duration: {:.1f} s\n  frames "
+        "recorded: {} (first frame id {})\n  events recorded: {} (dropped: {}), frames dropped: "
+        "{}\n  worker configuration: {}\n\n",
+        SessionId(c), a.duration_s, c.frames.size(), c.first_frame_id, c.events.size(),
+        c.dropped_events, c.dropped_frames, WorkerConfigText(c));
     const auto& f = a.frames;
     o += "4. FRAME TIMES\n--------------\n";
     o += fmt::format(
@@ -859,31 +876,35 @@ std::string RenderTextReport(const Capture& c, const Analysis& a) {
     o += "----------------------------------------------------------------\n";
     for (const auto& p : a.pools) {
         o += fmt::format(
-            "  {} ({} worker threads)\n    tasks seen: {} (startup {}, gameplay {}), failed: {}\n"
+            "  {} (requested {} / actual {} worker threads)\n    tasks seen: {} (startup {}, "
+            "gameplay {}), failed: {}\n"
             "    queue wait avg/p95/max: {:.2f} / {:.2f} / {:.2f} ms\n"
             "    execution avg/p95/max: {:.2f} / {:.2f} / {:.2f} ms\n"
             "    shader-dependency wait inside tasks: {:.1f} ms, pipeline creation: {:.1f} ms\n"
             "    max queue depth (completed tasks only): {}, max running: {}\n"
             "    busy {:.0f} ms, idle {:.0f} ms, utilization {:.0f}%\n"
             "    tasks that finished in a later frame than they originated in: {}\n",
-            p.name, p.workers, p.tasks_seen, p.startup_tasks, p.gameplay_tasks, p.failed,
-            p.queue_avg_ms, p.queue_p95_ms, p.queue_max_ms, p.exec_avg_ms, p.exec_p95_ms,
+            p.name, p.requested, p.workers, p.tasks_seen, p.startup_tasks, p.gameplay_tasks,
+            p.failed, p.queue_avg_ms, p.queue_p95_ms, p.queue_max_ms, p.exec_avg_ms, p.exec_p95_ms,
             p.exec_max_ms, p.shader_wait_total_ms, p.create_total_ms, p.max_queue_depth,
             p.max_running, p.busy_ms, p.idle_ms, p.utilization * 100.0, p.cross_frame_tasks);
     }
     o += "  Pool counters at the start and at the stop of the recording "
-         "(submitted/started/completed):\n";
+         "(scheduled/done, pending = scheduled - done; pool lifetime counters kept by the "
+         "worker itself):\n";
     for (const auto& p : c.pools_at_start) {
-        o += fmt::format("    start {}: {}/{}/{}\n", p.name, p.submitted, p.started, p.completed);
+        o += fmt::format("    start {}: requested {} actual {}: {}/{}\n", p.name, p.requested,
+                         p.actual, p.scheduled, p.done);
     }
     for (const auto& p : c.pools_at_stop) {
-        o += fmt::format("    stop  {}: {}/{}/{} (pending {})\n", p.name, p.submitted, p.started,
-                         p.completed, p.submitted - std::min(p.submitted, p.started));
+        o += fmt::format("    stop  {}: requested {} actual {}: {}/{} (pending {})\n", p.name,
+                         p.requested, p.actual, p.scheduled, p.done,
+                         p.scheduled - std::min(p.scheduled, p.done));
     }
     o += "  Worker contention on the internal queue mutex is not measured (see limitations).\n";
     const auto st = [&](StartupCounter s) { return c.startup[static_cast<std::size_t>(s)]; };
-    o += "\n9. PIPELINE CACHE AND STARTUP (counters since process start; independent of the "
-         "recording)\n";
+    o += "\n9. PIPELINE CACHE AND STARTUP (counters of this recording only; loading that finished "
+         "before the recording started is unavailable, not zero)\n";
     o += "-----------------------------------------------------------------------------------------"
          "\n";
     for (std::size_t i = 0; i < STARTUP_COUNTER_COUNT; ++i) {
@@ -1024,6 +1045,9 @@ std::string RenderEventsCsv(const Capture& c) {
     std::string o =
         "type,t_s,frame,task_id,thread_id,thread_name,category,duration_ms,queue_ms,exec_ms,"
         "shader_wait_ms,create_ms,completion_frame,pool,phase,status,detail\n";
+    o +=
+        fmt::format("session,0,,,,,,{:.3f},,,,,,,,,id={};frames={};workers={}\n",
+                    Ms(c.stop_ns - c.start_ns), SessionId(c), c.frames.size(), WorkerConfigText(c));
     struct Row {
         u64 t;
         std::string text;
@@ -1118,10 +1142,12 @@ std::string RenderSummaryJson(const Capture& c, const Analysis& a) {
              JStr(c.info.settings[i].second);
     }
     o += "},\n";
-    o += fmt::format("  \"session\": {{\"duration_s\": {}, \"frames\": {}, \"events\": {}, "
-                     "\"dropped_events\": {}, \"dropped_frames\": {}}},\n",
-                     JNum(a.duration_s), c.frames.size(), c.events.size(), c.dropped_events,
-                     c.dropped_frames);
+    o += fmt::format(
+        "  \"session\": {{\"id\": {}, \"duration_s\": {}, \"frames\": {}, \"events\": {}, "
+        "\"dropped_events\": {}, \"dropped_frames\": {}, \"worker_configuration\": "
+        "{}}},\n",
+        JStr(SessionId(c)), JNum(a.duration_s), c.frames.size(), c.events.size(), c.dropped_events,
+        c.dropped_frames, JStr(WorkerConfigText(c)));
     const auto& f = a.frames;
     o += fmt::format("  \"frame_time_ms\": {{\"avg\": {}, \"median\": {}, \"p90\": {}, \"p95\": "
                      "{}, \"p99\": {}, \"max\": {}, \"stddev\": {}, "
@@ -1153,16 +1179,17 @@ std::string RenderSummaryJson(const Capture& c, const Analysis& a) {
     for (std::size_t i = 0; i < a.pools.size(); ++i) {
         const auto& p = a.pools[i];
         o += fmt::format(
-            "{}{{\"name\": {}, \"workers\": {}, \"tasks\": {}, \"startup_tasks\": {}, "
+            "{}{{\"name\": {}, \"workers_requested\": {}, \"workers_actual\": {}, \"tasks\": {}, "
+            "\"startup_tasks\": {}, "
             "\"gameplay_tasks\": {}, \"failed\": {}, "
             "\"queue_ms\": {{\"avg\": {}, \"p95\": {}, \"max\": {}}}, \"exec_ms\": {{\"avg\": {}, "
             "\"p95\": {}, \"max\": {}}}, "
             "\"shader_wait_total_ms\": {}, \"pipeline_create_total_ms\": {}, \"max_queue_depth\": "
             "{}, \"max_running\": {}, "
             "\"busy_ms\": {}, \"idle_ms\": {}, \"utilization\": {}, \"cross_frame_tasks\": {}}}",
-            i ? ", " : "", JStr(p.name), p.workers, p.tasks_seen, p.startup_tasks, p.gameplay_tasks,
-            p.failed, JNum(p.queue_avg_ms), JNum(p.queue_p95_ms), JNum(p.queue_max_ms),
-            JNum(p.exec_avg_ms), JNum(p.exec_p95_ms), JNum(p.exec_max_ms),
+            i ? ", " : "", JStr(p.name), p.requested, p.workers, p.tasks_seen, p.startup_tasks,
+            p.gameplay_tasks, p.failed, JNum(p.queue_avg_ms), JNum(p.queue_p95_ms),
+            JNum(p.queue_max_ms), JNum(p.exec_avg_ms), JNum(p.exec_p95_ms), JNum(p.exec_max_ms),
             JNum(p.shader_wait_total_ms), JNum(p.create_total_ms), p.max_queue_depth, p.max_running,
             JNum(p.busy_ms), JNum(p.idle_ms), JNum(p.utilization), p.cross_frame_tasks);
     }

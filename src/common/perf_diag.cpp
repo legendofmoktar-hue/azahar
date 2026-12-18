@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -71,6 +72,7 @@ std::atomic<State> g_state{State::Idle};
 std::mutex g_control_mutex;
 SessionInfo g_info;
 u64 g_start_ns = 0;
+u64 g_wall_start_s = 0;
 std::vector<PoolCounters> g_pools_at_start;
 
 std::mutex g_provider_mutex;
@@ -151,7 +153,7 @@ WaitCategory MetricToWaitCategory(Metric m) noexcept {
 
 // ---- system sampler (Linux / Android) --------------------------------------------------------
 
-bool ReadFile(const char* path, std::string& out, std::size_t max = 1 << 16) {
+[[maybe_unused]] bool ReadFile(const char* path, std::string& out, std::size_t max = 1 << 16) {
     std::FILE* f = std::fopen(path, "re");
     if (!f) {
         return false;
@@ -166,7 +168,7 @@ bool ReadFile(const char* path, std::string& out, std::size_t max = 1 << 16) {
     return true;
 }
 
-s64 ParseKeyKb(const std::string& text, const char* key) {
+[[maybe_unused]] s64 ParseKeyKb(const std::string& text, const char* key) {
     const std::size_t pos = text.find(key);
     if (pos == std::string::npos) {
         return -1;
@@ -175,7 +177,7 @@ s64 ParseKeyKb(const std::string& text, const char* key) {
 }
 
 /// Parses "pid (comm) S ..." and returns utime+stime ticks, and the thread name.
-bool ParseStat(const std::string& stat, s64& ticks, std::string* name) {
+[[maybe_unused]] bool ParseStat(const std::string& stat, s64& ticks, std::string* name) {
     const std::size_t open = stat.find('(');
     const std::size_t close = stat.rfind(')');
     if (open == std::string::npos || close == std::string::npos || close < open) {
@@ -379,6 +381,12 @@ void ResetAll() {
     g_frame_count.store(0, std::memory_order_relaxed);
     g_frames_dropped.store(0, std::memory_order_relaxed);
     g_frame_start_ns.store(0, std::memory_order_relaxed);
+    for (auto& s : g_startup) {
+        s.store(0, std::memory_order_relaxed);
+    }
+    g_load_begin_ns.store(0, std::memory_order_relaxed);
+    g_load_end_ns.store(0, std::memory_order_relaxed);
+    g_drained_ns.store(0, std::memory_order_relaxed);
     for (std::size_t i = 0; i < EVENT_CAPACITY; ++i) {
         g_ready[i].store(0, std::memory_order_relaxed);
     }
@@ -538,6 +546,8 @@ const char* WaitCategoryName(WaitCategory c) noexcept {
         return "sched_worker_wait_pipeline_building";
     case WaitCategory::PipelineCacheLoad:
         return "sched_worker_wait_cache_load_pipeline";
+    case WaitCategory::PipelineUnknown:
+        return "sched_worker_wait_pipeline_queued_before_recording";
     default:
         return "?";
     }
@@ -591,7 +601,7 @@ u64 NextTaskId() noexcept {
     return g_task_id.fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
-void CountStartup(StartupCounter c, u64 n) noexcept {
+void CountStartupSlow(StartupCounter c, u64 n) noexcept {
     g_startup[static_cast<std::size_t>(c)].fetch_add(n, std::memory_order_relaxed);
 }
 
@@ -721,25 +731,34 @@ u64 CurrentTaskId() noexcept {
 }
 
 void TaskSetKind(TaskKind kind) noexcept {
+    if (!Recording()) {
+        return;
+    }
     t_task.kind = kind;
 }
 
 void TaskAddShaderWait(u64 ns) noexcept {
+    if (!Recording()) {
+        return;
+    }
     t_task.shader_wait_ns += ns;
 }
 
 void TaskAddCreate(u64 ns) noexcept {
+    if (!Recording()) {
+        return;
+    }
     t_task.create_ns += ns;
 }
 
 void TaskMarkFailed() noexcept {
-    t_task.failed = true;
-}
-
-void JitTranslatorCalled() noexcept {
     if (!Recording()) {
         return;
     }
+    t_task.failed = true;
+}
+
+void JitTranslatorCalledSlow() noexcept {
     thread_local u64 burst_start = 0;
     thread_local u64 last_call = 0;
     const u64 now = NowNs();
@@ -755,12 +774,10 @@ void JitTranslatorCalled() noexcept {
 }
 
 void OnFrameBoundary() noexcept {
-    const u64 id = detail::g_frame_id.load(std::memory_order_relaxed);
     if (!Recording()) {
-        detail::g_frame_id.store(id + 1, std::memory_order_relaxed);
-        g_frame_start_ns.store(0, std::memory_order_relaxed);
-        return;
+        return; // diagnostics off: no frame bookkeeping at all
     }
+    const u64 id = detail::g_frame_id.load(std::memory_order_relaxed);
     const u64 now = NowNs();
     const u64 start = g_frame_start_ns.load(std::memory_order_relaxed);
     if (start != 0) {
@@ -799,12 +816,18 @@ void OnFrameBoundary() noexcept {
 }
 
 void OnCacheLoadBegin() noexcept {
+    if (!Recording()) {
+        return;
+    }
     g_load_begin_ns.store(NowNs(), std::memory_order_relaxed);
     g_load_end_ns.store(0, std::memory_order_relaxed);
     g_drained_ns.store(0, std::memory_order_relaxed);
 }
 
 void OnCacheLoadEnd() noexcept {
+    if (!Recording()) {
+        return;
+    }
     const u64 now = NowNs();
     g_load_end_ns.store(now, std::memory_order_relaxed);
     const auto done =
@@ -835,18 +858,6 @@ void SetPoolProvider(PoolProvider provider) {
 void ClearPoolProvider() {
     std::lock_guard lock{g_provider_mutex};
     g_provider = nullptr;
-}
-
-namespace {
-std::atomic<u32> g_worker_override{0};
-}
-
-void SetWorkerOverride(u32 workers_per_pool) noexcept {
-    g_worker_override.store(workers_per_pool, std::memory_order_relaxed);
-}
-
-u32 GetWorkerOverride() noexcept {
-    return g_worker_override.load(std::memory_order_relaxed);
 }
 
 void SetInfoProvider(InfoProvider provider) {
@@ -886,7 +897,11 @@ bool Start(SessionInfo info) {
     }
     g_pools_at_start = QueryPools();
     g_start_ns = NowNs();
-    g_first_frame_id.store(CurrentFrame(), std::memory_order_relaxed);
+    g_wall_start_s = static_cast<u64>(std::chrono::duration_cast<std::chrono::seconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
+    detail::g_frame_id.store(1, std::memory_order_relaxed);
+    g_first_frame_id.store(1, std::memory_order_relaxed);
     g_sampler.Start();
     g_state.store(State::Recording, std::memory_order_release);
     detail::g_recording.store(true, std::memory_order_seq_cst);
@@ -944,6 +959,7 @@ bool Stop(Capture& out) {
     out = Capture{};
     out.info = std::move(g_info);
     out.start_ns = g_start_ns;
+    out.wall_start_epoch_s = g_wall_start_s;
     out.stop_ns = NowNs();
     out.first_frame_id = g_first_frame_id.load(std::memory_order_relaxed);
     const u64 frame_count = g_frame_count.load(std::memory_order_acquire);
@@ -991,7 +1007,16 @@ bool Stop(Capture& out) {
             out.events.size() * (out.calibration_ns[0] + out.calibration_ns[2]) +
             jit_calls * (out.calibration_ns[0] + out.calibration_ns[1]);
     }
-    g_state.store(State::Idle, std::memory_order_release);
+    {
+        // Release the (large) bounded buffers: nothing is allocated or kept while not recording.
+        // Safe: producers are quiesced (flag cleared, in-flight count zero) and every emitter
+        // re-checks the flag under the in-flight guard before touching them.
+        std::lock_guard lock{g_control_mutex};
+        g_events.reset();
+        g_ready.reset();
+        g_frames.reset();
+        g_state.store(State::Idle, std::memory_order_release);
+    }
     return true;
 }
 

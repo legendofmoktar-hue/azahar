@@ -106,6 +106,15 @@ public:
         return threads.size();
     }
 
+    /// Number of tasks ever queued / finished. Maintained by the worker itself (no extra cost),
+    /// so the difference is the number of queued plus running tasks.
+    std::size_t WorkScheduled() const noexcept {
+        return work_scheduled.load(std::memory_order_relaxed);
+    }
+    std::size_t WorkDone() const noexcept {
+        return work_done.load(std::memory_order_relaxed);
+    }
+
 private:
     std::queue<Task> requests;
     std::mutex queue_mutex;
